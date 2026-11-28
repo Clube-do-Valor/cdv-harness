@@ -27,11 +27,13 @@ repository root:
 
 | Script | Does | Exit |
 | --- | --- | --- |
-| `propose_profile.py --signals <file> [--answer key=value ...]` | the proposed run profile on stdout | `0`, `2` a signal missing or outside its set |
+| `propose_profile.py --signals <file> [--answer key=value ...] [--out <file>]` | the proposed run profile on stdout, or in the `--out` file | `0`, `2` a signal missing or outside its set |
 | `run_profile.py validate <file>` | one line per error, naming the key | `0`, `1` invalid |
 | `run_status.py start\|done\|retry <stage> [--child <id>]`, `run_status.py show` | the order, the Verifier cap, the retries, one line per stage | `0`, `2` unknown stage, `3` refused |
 | `role_target.py <role> [--run <file>] [--named-by-user]` | JSON target of a role: provider, model, effort | `0`, `2` a key not declared |
 | `brief.py render <role>` | the brief a child starts from | `0`, `2` no run profile |
+
+`run_status.py` and `brief.py` take `--run <file>` before or after the subcommand.
 
 ## Step 0 - Load the profile and the extension
 
@@ -99,7 +101,7 @@ corrected before anything runs.
 
 When the screen is answered, run `propose_profile.py` again with one `--answer key=value` per
 answer that differs from the proposal (`--answer optional=slack-draft,validation-page` for a
-list): the script derives every key that follows from an answer, so a changed track also changes
+list, `--answer optional=none` when the developer declines every optional step): the script derives every key that follows from an answer, so a changed track also changes
 the mode, the rounds and the review. A free-text answer that names no profile value is a decision
 for the plan: carry it into the grilling.
 

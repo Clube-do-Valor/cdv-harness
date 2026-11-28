@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the brief a child of a kickoff run starts from.
 
-    brief.py render <role> [--root <repo>] [--run <run profile>]
+    brief.py [--root <repo>] [--run <run profile>] render <role> [--root <repo>] [--run <run profile>]
 
 The brief carries what a child on any account needs and cannot inherit: the run profile path, the
 role, the skill to load, the vendored references, the gate commands of the repository profile and
@@ -108,7 +108,12 @@ def main(argv=None):
     parser.add_argument("--root", default=".", help="repository root (default: the current directory)")
     parser.add_argument("--run", help="the run profile file (default: the only one under the root)")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("render").add_argument("role")
+    render = sub.add_parser("render")
+    render.add_argument("role")
+    # The same two options after the subcommand; with no default there, a value given before
+    # `render` is kept.
+    render.add_argument("--root", default=argparse.SUPPRESS, help="repository root")
+    render.add_argument("--run", default=argparse.SUPPRESS, help="the run profile file")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     try:

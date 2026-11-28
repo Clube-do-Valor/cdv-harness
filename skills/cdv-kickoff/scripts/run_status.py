@@ -6,6 +6,7 @@
     run_status.py [--root <repo>] [--run <run profile>] retry <stage> [--child <name>]
     run_status.py [--root <repo>] [--run <run profile>] show
 
+`--root` and `--run` may also follow the subcommand (`run_status.py show --run <file>`).
 `start` opens the next pending stage of the chain and refuses (exit 3, nothing changed) any other;
 `verify` may start again after it is done, while no later stage has started, until the run
 profile's `verify_rounds` rounds are recorded: the start after that exits 3 and marks it `capped`.
@@ -178,16 +179,25 @@ class Run:
             print(" ".join(fields))
 
 
+def add_location(parser, suppress=False):
+    """`--root` and `--run`, before the subcommand or after it. After it they default to nothing,
+    so a value given before the subcommand is kept."""
+    root_default = argparse.SUPPRESS if suppress else "."
+    run_default = argparse.SUPPRESS if suppress else None
+    parser.add_argument("--root", default=root_default, help="repository root (default: the current directory)")
+    parser.add_argument("--run", default=run_default, help="the run profile file (default: the only one under the root)")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", default=".", help="repository root (default: the current directory)")
-    parser.add_argument("--run", help="the run profile file (default: the only one under the root)")
+    add_location(parser)
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("start", "done", "retry"):
         p = sub.add_parser(name)
         p.add_argument("stage")
         p.add_argument("--child", help="the child that runs the stage (thread, task or agent id)")
-    sub.add_parser("show")
+        add_location(p, suppress=True)
+    add_location(sub.add_parser("show"), suppress=True)
     args = parser.parse_args(argv)
     if getattr(args, "child", None) and any(c.isspace() for c in args.child):
         print("run_status: --child takes one word", file=sys.stderr)

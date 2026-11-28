@@ -266,6 +266,35 @@ class BriefTest(RepoCase):
                 self.assertIn(f"Skill to load: `{skill}`", self.render(role).stdout)
         self.assertEqual(self.render("deployer").returncode, 2)
 
+    def test_run_flag_after_the_subcommand_is_accepted(self):
+        # Two run profiles under the root: without `--run` both scripts refuse, so an output that
+        # matches the `--run`-first one proves the flag after the subcommand was read.
+        chosen = self.write_run()
+        other = self.write_run(VALID_RUN.replace("feature: invoice-export", "feature: other-run"), slug="other-run")
+        self.assertEqual(script("run_status.py", "--root", self.repo, "show").returncode, 2)
+        self.assertEqual(script("brief.py", "--root", self.repo, "render", "builder").returncode, 2)
+
+        start_first = script("run_status.py", "--root", self.repo, "--run", chosen, "start", "grilling")
+        self.assertEqual(start_first.returncode, 0, start_first.stderr)
+        before = script("run_status.py", "--root", self.repo, "--run", chosen, "show")
+        after = script("run_status.py", "--root", self.repo, "show", "--run", chosen)
+        root_after = script("run_status.py", "show", "--root", self.repo, "--run", chosen)
+        for proc in (before, after, root_after):
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(after.stdout, before.stdout)
+        self.assertEqual(root_after.stdout, before.stdout)
+        self.assertIn("grilling running", after.stdout)
+        done_after = script("run_status.py", "--root", self.repo, "done", "grilling", "--run", chosen, "--child", "c-1")
+        self.assertEqual(done_after.returncode, 0, done_after.stderr)
+        self.assertFalse((other.parent / "status.json").exists())
+
+        brief_before = script("brief.py", "--root", self.repo, "--run", chosen, "render", "builder")
+        brief_after = script("brief.py", "--root", self.repo, "render", "builder", "--run", chosen)
+        self.assertEqual(brief_before.returncode, 0, brief_before.stderr)
+        self.assertEqual(brief_after.returncode, 0, brief_after.stderr)
+        self.assertEqual(brief_after.stdout, brief_before.stdout)
+        self.assertIn(".specs/features/invoice-export/run.yaml", brief_after.stdout)
+
 
 class OrchestratorProseTest(SkillProse):
     def test_next_stage_starts_without_a_prompt(self):

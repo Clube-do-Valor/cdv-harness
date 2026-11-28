@@ -252,6 +252,28 @@ class ProposeProfileTest(ProposeCase):
         self.assertEqual(bad.returncode, 2)
         self.assertIn("track", bad.stderr)
 
+    def test_optional_none_empties_and_out_writes_the_file(self):
+        # Signals that propose two optional steps; the answer `none` declines them all.
+        signals = {"owner_must_validate": True, "waiting_reply": True}
+        self.assertEqual(self.propose(**signals)["optional"], ["slack-draft", "validation-page"])
+        self.assertEqual(self.propose("optional=none", **signals)["optional"], [])
+
+        out = self.tmp / "work" / "run.yaml"
+        args = ["--signals", json.dumps(dict(BASE_SIGNALS, **signals)), "--answer", "optional=none"]
+        printed = script("propose_profile.py", *args)
+        written = script("propose_profile.py", *args, "--out", out)
+        self.assertEqual(written.returncode, 0, written.stderr)
+        self.assertEqual(written.stdout, "")
+        self.assertEqual(out.read_text(), printed.stdout)
+        self.assertEqual(parse(out.read_text())["optional"], [])
+        validated = script("run_profile.py", "validate", out)
+        self.assertEqual(validated.returncode, 0, validated.stdout)
+
+        refused = script("propose_profile.py", "--signals", json.dumps(dict(BASE_SIGNALS, migration="sometimes")),
+                         "--out", self.tmp / "refused.yaml")
+        self.assertEqual(refused.returncode, 2)
+        self.assertFalse((self.tmp / "refused.yaml").exists())
+
 
 VALID_RUN = """schema: 1
 feature: invoice-export

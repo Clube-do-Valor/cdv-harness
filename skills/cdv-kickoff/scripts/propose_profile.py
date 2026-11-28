@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """Propose the run profile of a request from its signals (step 2 of cdv-kickoff).
 
-    propose_profile.py --signals <json | file | -> [--answer key=value ...]
+    propose_profile.py --signals <json | file | -> [--answer key=value ...] [--out <file>]
 
 The signals are a JSON object the kickoff fills from the request and the repository; every key
 below is required, and an unknown key, a missing key or a value outside its set exits 2 naming
 the key, with nothing on stdout. Each `--answer` is the developer's answer on the question screen:
 it sets that run profile key, and every key that follows from it is derived again (an answer
-`track=big` also changes the mode, the rounds, the review...). The run profile goes to stdout in
-the flat format of door 1; `run_profile.py validate` accepts it.
+`track=big` also changes the mode, the rounds, the review...); `optional=none` declines every
+optional step. The run profile goes to stdout in the flat format of door 1, or into the file of
+`--out` (nothing on stdout then); `run_profile.py validate` accepts it.
 """
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -117,6 +119,8 @@ def parse_answers(pairs):
             raise ScriptError(f"answer: `{key}` cannot be answered (answerable: {', '.join(ANSWERABLE)})")
         if key == "optional":
             items = [v.strip() for v in value.split(",") if v.strip()]
+            if items == ["none"]:
+                items = []  # the developer declined every optional step
             for item in items:
                 if item not in OPTIONAL_STEPS:
                     raise ScriptError(f"answer: optional step `{item}` is not one of {', '.join(OPTIONAL_STEPS)}")
@@ -231,17 +235,32 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--signals", required=True, help="the signals object: inline JSON, a file, or - for stdin")
     parser.add_argument("--answer", action="append", metavar="KEY=VALUE", help="an answer of the question screen")
+    parser.add_argument("--out", metavar="FILE", help="write the run profile to FILE instead of stdout")
     args = parser.parse_args(argv)
     try:
         signals = read_signals(args.signals)
         check_signals(signals)
         answers = parse_answers(args.answer)
-        values = propose(signals, answers)
+        text = render(propose(signals, answers), list(RUN_SCALARS), list(RUN_LISTS))
+        if args.out:
+            write_out(Path(args.out), text)
     except ScriptError as error:
         print(f"propose_profile: {error}", file=sys.stderr)
         return BAD_INPUT
-    sys.stdout.write(render(values, list(RUN_SCALARS), list(RUN_LISTS)))
+    if not args.out:
+        sys.stdout.write(text)
     return OK
+
+
+def write_out(path, text):
+    """The run profile into `path`, whole or not at all: a temporary file beside it, then a rename."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as error:
+        raise ScriptError(f"--out: cannot write {path}: {error.strerror}") from error
 
 
 if __name__ == "__main__":
