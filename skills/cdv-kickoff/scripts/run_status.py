@@ -284,7 +284,7 @@ class Run:
             )
         record = self.record(stage)
         if record.get("retries", 0) >= MAX_RETRIES:
-            raise ScriptError(f"`{stage}` was retried {MAX_RETRIES} times already: stop and report", REFUSED)
+            raise ScriptError(f"`{stage}` was retried {MAX_RETRIES} times already: the stage itself is in question, put it to the developer", REFUSED)
         record["retries"] = record.get("retries", 0) + 1
         record.update({"state": "running", "start": now(), "end": None})
         if child:
