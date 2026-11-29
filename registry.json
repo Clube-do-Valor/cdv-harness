@@ -87,7 +87,7 @@
       "owner": "augusto-henriques",
       "description": "Start a feature or a fix larger than a one-liner with one command - read the request (a card link, a chat thread, a brief) and the repository, propose the run profile through its scripts (track small/medium/big/urgent, chain, roles, optional steps, what happens after the pull request), ask one question screen (track, optional steps, after the pull request; on small only the after-PR question), write and validate the run profile, then run the chain (grilling, tlc-spec-lean plan, build, the tlc review and the code review together, one fix pass, browser QA, PR, pipeline, card) with no prompt per stage, stopping only where the profile says. Triggers on \"start this feature\", \"kickoff\", \"/cdv-kickoff\", \"começa essa feature\", \"vamos fazer esse card\", or a hand-off from cdv-debug or cdv-grilling. Do NOT use for a pure root-cause investigation with no build (cdv-debug), an open interview (cdv-grilling), a review of an existing branch (cdv-code-review), or a factory run (cdv-factory-small-feature).",
       "path": "skills/cdv-kickoff",
-      "contentHash": "22c43223a9dc282c70d6836ca3537c4a87354c7d3cd39abb6911acaac95e0b33"
+      "contentHash": "cb6268c84f82f514006a5cd395c3a85719b5c1f3deee71a7bf0e8938d1ce332c"
     },
     {
       "name": "cdv-notion",

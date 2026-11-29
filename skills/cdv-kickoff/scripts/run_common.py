@@ -1,12 +1,13 @@
 """Shared facts of a kickoff run: the run profile's keys and values, the stages of the chain, the
-roles, and where the run profile, its folder and the repository profile live.
+roles, where the run profile, its folder and the repository profile live, and the away flag.
 
-Used by propose_profile.py, run_profile.py, run_status.py, role_target.py and brief.py, which sit
-in the same directory. Standard library only.
+Used by propose_profile.py, run_profile.py, run_status.py, role_target.py, brief.py and away.py,
+which sit in the same directory, and by `bin/harness away` (the away flag). Standard library only.
 """
 
 import os
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Exit codes of every kickoff script (door 9).
@@ -248,3 +249,102 @@ def state_dir():
     base = os.environ.get("XDG_STATE_HOME", "")
     root = Path(base) if base and os.path.isabs(base) else Path.home() / ".local" / "state"
     return root / "cdv-harness"
+
+
+# -- the away flag (door 4) ------------------------------------------------------------------
+#
+# One file, `<state dir>/away`, holding one ISO 8601 UTC expiry line (`2026-12-01T08:00:00Z`);
+# absent or past means off. `harness away` writes it; the kickoff (`away.py`) and `prod-write` read
+# it through `away_until`.
+
+AWAY_FILE = "away"
+AWAY_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+_PLUS_HOURS_RE = re.compile(r"^\+([0-9]+)h$")
+
+
+def away_path():
+    """The away flag file of this machine."""
+    return state_dir() / AWAY_FILE
+
+
+def _utc(now):
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+
+
+def parse_iso(text):
+    """An ISO 8601 time as an aware UTC datetime, or None. `Z` and an offset are taken as written;
+    a time with neither is the machine's clock."""
+    text = text.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.astimezone()  # the machine's local time
+    return moment.astimezone(timezone.utc).replace(microsecond=0)
+
+
+def parse_until(text, now=None):
+    """The expiry of `--until`: an ISO time or `+Nh` (N whole hours from now). ScriptError(2) when it
+    is neither, or not after now."""
+    now = _utc(now)
+    match = _PLUS_HOURS_RE.match(text.strip())
+    try:
+        until = now + timedelta(hours=int(match.group(1))) if match else parse_iso(text)
+    except OverflowError:
+        until = None
+    if until is None:
+        raise ScriptError(f"--until: `{text}` is neither an ISO time (2026-12-01T08:00) nor +<hours>h (+8h)")
+    if until <= now:
+        raise ScriptError(f"--until: {until.strftime(AWAY_FORMAT)} is not in the future")
+    return until
+
+
+def away_until(now=None, path=None):
+    """The expiry while the away flag is on, else None (no flag file, or its time is past `now`).
+    ScriptError(3) when the flag file exists but cannot be read or holds no ISO time: each caller
+    decides what that means (the kickoff asks the developer, `prod-write` refuses)."""
+    path = Path(path) if path is not None else away_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ScriptError(f"away flag {path}: cannot read it ({error.strerror})", REFUSED) from error
+    lines = [line for line in text.splitlines() if line.strip()]
+    until = parse_iso(lines[0]) if len(lines) == 1 else None
+    if until is None:
+        raise ScriptError(f"away flag {path}: holds no ISO time", REFUSED)
+    return until if until > _utc(now) else None
+
+
+def write_away(until, path=None):
+    """Set the flag: the expiry as one UTC line, written whole (a temporary file, then a rename)."""
+    path = Path(path) if path is not None else away_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(until.astimezone(timezone.utc).strftime(AWAY_FORMAT) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clear_away(path=None):
+    """Remove the flag; nothing to do when it is absent."""
+    path = Path(path) if path is not None else away_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def away_line(now=None, path=None):
+    """The one line `harness away` prints: `away: on until <UTC> (<local> local time)` or `away: off`."""
+    try:
+        until = away_until(now, path)
+    except ScriptError as error:
+        return f"away: off ({error})"
+    if until is None:
+        return "away: off"
+    local = until.astimezone().strftime("%Y-%m-%d %H:%M")
+    return f"away: on until {until.strftime(AWAY_FORMAT)} ({local} local time)"

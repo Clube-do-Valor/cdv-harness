@@ -35,8 +35,11 @@ repository root:
 | `role_target.py <role> [--run <file>] [--named-by-user]` | JSON target of a role: provider, model, effort | `0`, `2` a key not declared |
 | `brief.py render <role>` | the brief a child starts from | `0`, `2` no run profile |
 | `brief.py orders` | writes `standing-orders.md` and `handoffs/` into the work folder; keeps a `standing-orders.md` already there | `0`, `2` no run profile |
+| `away.py decide --question <text> --option <o> ... [--recommended <o>] [--chosen <o> --judge <id>] [--folder <dir>]` | while away, takes the recommended option (or a judge's) and appends it to `decisions.md` of the work folder | `0` taken, `2` no recommended option (a judge decides) or a bad option, `3` the developer is here |
+| `away.py approve-plan --judge <id>` | while away, rewrites the run profile with `approved_by: judge` and `after_pr: stop` and logs the approval | `0`, `3` the developer is here |
+| `away.py back` | once the developer is back, one list of every decision logged since the last list | `0`, `3` still away |
 
-`run_status.py` and `brief.py` take `--run <file>` before or after the subcommand.
+`run_status.py`, `brief.py` and `away.py` take `--run <file>` before or after the subcommand.
 
 The status page: every `run_status.py` command that changes a stage rewrites `runs.json` and
 `runs.html` in `~/.local/state/cdv-harness/` (`$XDG_STATE_HOME/cdv-harness/` when that is set), one
@@ -44,6 +47,21 @@ row per run of every repository on the machine: stage, child, since, what the ru
 developer for and its last line. Pass `--waiting <what>` when the stage now waits on the developer
 (a stop, a question) and `--line <text>` with your status line; a run whose chain is complete keeps
 its row with `stage: done`.
+
+## While the developer is away
+
+The developer says they are away with `harness away on --until <time>` (an ISO time, or `+<hours>h`)
+from any session. The flag is machine-wide and holds its expiry, so it goes off by itself;
+`harness away off` ends it sooner and `harness away status` says which. `away.py` reads it:
+
+- Before every question dialog, the Step 3 screen included, run `away.py decide --question <text> --option <option> ... --recommended <the recommended option>`, one call per question (with `--folder <work folder>` while there is no run profile yet).
+- Exit `3` means the developer is here: ask the dialog as usual.
+- Exit `0` means the developer is away: no dialog is asked, the recommended option is taken and appended to `decisions.md` of the work folder, and the run goes on with it.
+- When a question has no recommended option while away, `away.py decide` exits `2`: start a judge child (role `judge`, target from `role_target.py judge`) with the question, its options and the evidence, then run `away.py decide` again with `--chosen <the judge's option> --judge <child id>`, which logs it.
+- While away, the stop `plan-approval` is answered by a judge child: when the plan is ready, start a judge child (role `judge`) with the plan and the request, and on its approval run `away.py approve-plan --judge <child id>`.
+- `away.py approve-plan` rewrites the run profile with `approved_by: judge` and `after_pr: stop` and logs the approval; then run the plan approved moment and start the build at once. A judge that does not approve gives its reasons: revise the plan and start a new judge child.
+- A plan a judge approved is built up to the open pull request and no further: the merge, the deploy and every production step wait until the developer is back and has read the plan.
+- At the start of every orchestrator turn, a fresh session's included (after `run_status.py show`), run `away.py back`: once the flag is off it prints one list of every decision logged while the developer was away, which you give the developer before anything else, and each list is given once (exit `3` while still away).
 
 ## Step 0 - Load the profile and the extension
 

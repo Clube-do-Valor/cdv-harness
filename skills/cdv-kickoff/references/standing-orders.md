@@ -40,6 +40,11 @@ every new child read them from here.
    Mechanics never stop it: a handoff, a restart, a worktree to cut, a child that failed or hit a
    limit (start a new child from its handoff file or from its last commit). When a mechanical step
    fails, take the fallback, note it in the work folder, and go on.
+10. **While the developer is away** (`harness away on`), the orchestrator asks no question dialog:
+   `away.py decide` takes the recommended option, or a judge child's choice when there is none, and
+   logs it in `decisions.md` of the work folder. A judge child approves a ready plan
+   (`away.py approve-plan`), and the run then stops at the open pull request. When the developer is
+   back, `away.py back` gives them one list of every logged decision.
 
 ## Added during the run
 

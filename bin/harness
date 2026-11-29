@@ -2043,6 +2043,37 @@ def cut_changelog(core, branch, version):
     return True
 
 
+def kickoff_common():
+    """The kickoff's shared module (`skills/cdv-kickoff/scripts/run_common.py` of this core), which
+    holds the away flag of door 4 for `harness away`, the kickoff and `prod-write` alike."""
+    sys.dont_write_bytecode = True
+    scripts = str(default_core() / "skills" / "cdv-kickoff" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import run_common  # noqa: PLC0415
+
+    return run_common
+
+
+def cmd_away(args):
+    common = kickoff_common()
+    if args.state == "on":
+        if args.until is None:
+            raise HarnessError("away on: --until <ISO time or +<hours>h> is required", 2)
+        try:
+            common.write_away(common.parse_until(args.until))
+        except common.ScriptError as exc:
+            raise HarnessError(str(exc), 2) from exc
+        except OSError as exc:
+            raise HarnessError(f"away on: cannot write {common.away_path()}: {exc.strerror}") from exc
+    elif args.until is not None:
+        raise HarnessError(f"away {args.state}: --until goes with `on` only", 2)
+    elif args.state == "off":
+        common.clear_away()
+    info(common.away_line())
+    return 0
+
+
 def cmd_release(args):
     core = Path(args.core or default_core()).resolve()
     branch = args.branch
@@ -2202,6 +2233,12 @@ def build_parser():
                    help="also scan the author, committer and message of these commits, and the annotated tags")
     p.add_argument("paths", nargs="*")
     p.set_defaults(func=cmd_scan)
+
+    p = sub.add_parser("away", help="say the developer is away until a time, machine-wide; or back, or which")
+    p.add_argument("state", choices=["on", "off", "status"])
+    p.add_argument("--until", help="with on: an ISO time (2026-12-01T08:00, the machine's clock unless it has Z "
+                                   "or an offset) or +<hours>h; exit 2 when bad or past")
+    p.set_defaults(func=cmd_away)
     return parser
 
 
