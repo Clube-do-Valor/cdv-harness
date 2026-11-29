@@ -31,9 +31,9 @@ from run_common import (  # noqa: E402
 # Role -> (skill to load, what to do with it).
 ROLE_SKILL = {
     "orchestrator": ("cdv-kickoff", "run the chain of the run profile"),
-    "builder": ("tlc-spec-lean", "Build phase: tests from the checks, then the code, then commits"),
-    "builder_risk": ("tlc-spec-lean", "Build phase: tests from the checks, then the code, then commits"),
-    "verifier": ("tlc-spec-lean", "Verify phase: check_proofs.py first, then references/verify.md; you are not the author"),
+    "builder": ("tlc-spec-lean", "Build phase (references/build.md): slice by slice, each with its tests, one commit per slice"),
+    "builder_risk": ("tlc-spec-lean", "Build phase (references/build.md): slice by slice, each with its tests, one commit per slice"),
+    "verifier": ("tlc-spec-lean", "Review phase (references/review.md): the one tlc review, on the same commit as the code review; you are not the author"),
     "reviewer": ("cdv-code-review", "bugs and regressions only: no refactor, no style"),
     "fixer": ("cdv-apply-review", "one commit per finding, on the same branch"),
     "qa": ("cdv-qa", "drive the browser yourself and record every step"),
