@@ -98,6 +98,33 @@ class RequireModelTest(HookCase):
         )
         self.assertAllows(self.hook("require-model", self.call("Task", {"prompt": "p", "model": "sonnet"})))
 
+    def test_require_model_allows_only_a_type_whose_definition_fixes_the_model(self):
+        def agent(subagent_type):
+            return self.hook("require-model", self.call("Agent", {"prompt": "p", "subagent_type": subagent_type}))
+
+        agents = self.repo / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        # `Explore` has no definition file: blocked.
+        self.assertFalse((agents / "Explore.md").exists())
+        self.assertBlocks(agent("Explore"), *ROLE_LINES)
+        # A definition that fixes `model: sonnet`: allowed, by file name and by frontmatter name.
+        (agents / "reader.md").write_text("---\nname: reader\ndescription: reads\nmodel: sonnet\n---\n\nRead.\n")
+        self.assertAllows(agent("reader"))
+        (agents / "file-name.md").write_text("---\nname: named-type\nmodel: 'opus'\n---\n\nWork.\n")
+        self.assertAllows(agent("named-type"))
+        # `model: inherit`, an empty model, and no model line: blocked.
+        for kind, line in (("inheritor", "model: inherit\n"), ("empty", "model:\n"), ("silent", "")):
+            with self.subTest(definition=kind):
+                (agents / f"{kind}.md").write_text(f"---\nname: {kind}\ndescription: x\n{line}---\n\nWork.\n")
+                self.assertBlocks(agent(kind), *ROLE_LINES)
+        # A definition at user level (the config dir under HOME) counts too.
+        user_agents = self.home / ".claude" / "agents"
+        user_agents.mkdir(parents=True)
+        (user_agents / "user-type.md").write_text("---\nname: user-type\nmodel: haiku\n---\n")
+        self.assertAllows(agent("user-type"))
+        (user_agents / "user-inherit.md").write_text("---\nname: user-inherit\nmodel: inherit\n---\n")
+        self.assertBlocks(agent("user-inherit"), *ROLE_LINES)
+
 
 class ProdSshTest(HookCase):
     def setUp(self):
@@ -132,6 +159,29 @@ class ProdSshTest(HookCase):
         self.assertAllows(self.hook("prod-ssh", self.bash(f"ssh {PROD_HOST} true")))
         self.write_profile("repo_name: app\n")
         self.assertAllows(self.hook("prod-ssh", self.bash(f"ssh {PROD_HOST} true")))
+
+    def test_prod_ssh_ignores_a_heredoc_to_a_file_and_blocks_one_fed_to_a_shell(self):
+        body = f"Run this later:\nssh root@{PROD_HOST} 'docker ps'\nthen report.\n"
+        to_file = (
+            f"cat > notes.md <<EOF\n{body}EOF",
+            f"cat <<'EOF' > notes.md\n{body}EOF",
+            f"mkdir -p docs && cat >> docs/notes.md <<\"EOF\"\n{body}EOF\necho done",
+            f"tee notes.md <<-EOF\n\t{body}\tEOF",
+        )
+        for command in to_file:
+            with self.subTest(allowed=command.splitlines()[0]):
+                self.assertAllows(self.hook("prod-ssh", self.bash(command)))
+        fed = (
+            f"bash <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"ssh {PROD_HOST} <<EOF\nuptime\nEOF",
+            f"sh <<'EOF'\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat <<EOF | bash\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat > notes.md <<EOF\nnotes\nEOF\nssh root@{PROD_HOST} uptime",
+        )
+        for command in fed:
+            with self.subTest(blocked=command.splitlines()[0]):
+                self.assertBlocks(self.hook("prod-ssh", self.bash(command)), ".claude/harness/bin/prod-read")
 
 
 class SuiteLockTest(HookCase):

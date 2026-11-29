@@ -3,7 +3,8 @@
 
 Blocks (exit 2) a shell command that runs `ssh` to a host listed in the profile's `prod_hosts`,
 unless the command is a call of `.claude/harness/bin/prod-read`. With no `prod_hosts`, it allows
-everything.
+everything. The body of a heredoc written to a file (`cat > notes.md <<EOF`) is text and is not
+read; the body of one fed to a shell, to `ssh` or to a pipe is read as commands.
 """
 
 import sys
@@ -42,7 +43,7 @@ def main(tool, tool_input, profile):
     command = tool_input.get("command")
     if not hosts or not isinstance(command, str):
         return h.ALLOW, ""
-    for segment in h.segments(command):
+    for segment in h.segments(h.drop_file_heredocs(command)):
         words = h.command_words(segment)
         if is_prod_read(words):
             continue

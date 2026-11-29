@@ -155,6 +155,79 @@ def segments(command):
     return out
 
 
+# A heredoc operator (`<<EOF`, `<<-EOF`, `<< 'EOF'`, `<<"EOF"`, `<<\EOF`), never a here-string `<<<`.
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z0-9_.-]+))")
+# The operators that end a simple command on one line; `>&` and `&>` are redirections, not `&`.
+LINE_SPLIT_RE = re.compile(r"\|\||&&|\|&?|;|(?<![<>])&(?!>)")
+FILE_WRITERS = ("cat", "tee")
+
+
+def _writes_to_file(line, start):
+    """True when the heredoc whose operator starts at `start` of `line` goes only into a file:
+    its simple command is `cat` with a `>`/`>>` redirection to a file, or `tee <file>`, and its
+    output is not piped on. Anything else (a shell, `ssh`, a pipe, a word that cannot be read)
+    is False, so the body stays a command."""
+    pieces, offset = [], 0
+    for match in LINE_SPLIT_RE.finditer(line):
+        pieces.append((offset, match.start(), match.group()))
+        offset = match.end()
+    pieces.append((offset, len(line), ""))
+    for begin, end, operator in pieces:
+        if not begin <= start < end:
+            continue
+        if operator.startswith("|"):
+            return False
+        text = HEREDOC_RE.sub(" ", line[begin:end])
+        try:
+            words = shlex.split(text)
+        except ValueError:
+            return False
+        words = command_words(words)
+        if not words:
+            return False
+        name, rest = words[0].rsplit("/", 1)[-1], words[1:]
+        if name == "tee":
+            return any(not w.startswith("-") for w in rest)
+        if name != "cat":
+            return False
+        for index, word in enumerate(rest):
+            target = None
+            if re.match(r"^\d?>>?$", word):
+                target = rest[index + 1] if index + 1 < len(rest) else None
+            elif re.match(r"^\d?>>?[^>&]", word):
+                target = re.sub(r"^\d?>>?", "", word)
+            if target and not target.startswith("&") and target not in ("/dev/stdout", "/dev/stderr"):
+                return True
+        return False
+    return False
+
+
+def drop_file_heredocs(command):
+    """The command without the bodies of the heredocs written to a file (`cat > notes.md <<EOF`):
+    such a body is text, never run. The body of a heredoc fed to anything else (`bash <<EOF`,
+    `ssh host <<EOF`, a pipe) stays, so its lines are still read as commands."""
+    lines = command.split("\n")
+    out, index = [], 0
+    while index < len(lines):
+        line = lines[index]
+        out.append(line)
+        index += 1
+        for match in HEREDOC_RE.finditer(line):
+            strip_tabs = match.group(1) == "-"
+            delimiter = next(g for g in match.groups()[1:] if g is not None)
+            drop = _writes_to_file(line, match.start())
+            while index < len(lines):
+                body = lines[index]
+                index += 1
+                if (body.lstrip("\t") if strip_tabs else body) == delimiter:
+                    if not drop:
+                        out.append(body)
+                    break
+                if not drop:
+                    out.append(body)
+    return "\n".join(out)
+
+
 def command_words(segment):
     """The segment without its leading `VAR=value` assignments."""
     index = 0
