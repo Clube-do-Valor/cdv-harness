@@ -37,6 +37,8 @@ BASE_SIGNALS = {
 MEDIUM = {"files_estimate": 6}
 BIG = {"files_estimate": 6, "repositories": 2}
 TRACKS = {"small": {}, "medium": MEDIUM, "big": BIG}
+# Every track the kickoff screen offers as an answer. `urgent` is added here when the kickoff gains it.
+ANSWERED_TRACKS = ("small", "medium", "big")
 
 
 def parse(text):
@@ -149,11 +151,16 @@ class ProposeProfileTest(ProposeCase):
                 profile = self.on_track(track)
                 self.assertEqual((profile["builder_role"], profile["fault_injection"]), ("builder", "false"))
 
-    def test_verify_rounds_follow_the_track(self):
-        for track, rounds in (("small", "0"), ("medium", "2"), ("big", "3")):
+    def test_verify_rounds_are_one_on_every_track(self):
+        # One verification round on every track (breaking: it was 0/2/3 by track).
+        for track in TRACKS:  # the track the signals derive
             with self.subTest(track=track):
                 profile = self.on_track(track)
-                self.assertEqual((profile["track"], profile["verify_rounds"]), (track, rounds))
+                self.assertEqual((profile["track"], profile["verify_rounds"]), (track, "1"))
+        for track in ANSWERED_TRACKS:  # the track the developer answers on the kickoff screen
+            with self.subTest(answer=track):
+                profile = self.propose(f"track={track}")
+                self.assertEqual((profile["track"], profile["verify_rounds"]), (track, "1"))
 
     def test_review_follows_the_track(self):
         for track, review in (("small", "none"), ("medium", "bugs-and-regressions"), ("big", "bugs-and-regressions")):
@@ -246,7 +253,7 @@ class ProposeProfileTest(ProposeCase):
         profile = self.propose("track=big")
         self.assertEqual(
             (profile["track"], profile["mode"], profile["verify_rounds"], profile["workspace"]),
-            ("big", "plan-then-build", "3", "worktree"),
+            ("big", "plan-then-build", "1", "worktree"),
         )
         bad = script("propose_profile.py", "--signals", json.dumps(BASE_SIGNALS), "--answer", "track=huge")
         self.assertEqual(bad.returncode, 2)
