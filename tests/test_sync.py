@@ -449,15 +449,20 @@ class SyncTest(HarnessTestCase):
         self.assertEqual(self.git(repo, "branch", "--list", "chore/*").stdout.strip(), "")
 
 
-# The five members of the bytecode check: the core skill folders whose Python scripts are vendored,
-# and the entry points among them that take --help.
+# The members of the bytecode check: the core folders whose Python scripts are vendored, and the
+# entry points among them that take --help. A skill folder lands at `.claude/<folder>`; `bin/` lands
+# at `.claude/harness/bin/` (VENDORED_AT). Scripts with no `.py` suffix are named in SCRIPT_NAMES.
 BYTECODE_MEMBERS = {
     "kickoff": ("skills/cdv-kickoff/scripts", ["run_status.py", "brief.py", "propose_profile.py", "run_profile.py"]),
     "tlc-spec-lean": ("skills/tlc-spec-lean/scripts", ["check_commit.py", "validate_plan.py"]),
     "qa": ("skills/cdv-qa/scripts", ["qa_manifest.py", "qa_report.py"]),
     "notion-ticket": ("skills/cdv-notion-ticket/scripts", ["card_contract.py"]),
     "bb": ("skills/cdv-open-pr/scripts", ["bb"]),
+    "rollout": ("skills/cdv-rollout/scripts", ["after_pr.py"]),
+    "prod-write": ("bin", ["prod-write"]),
 }
+VENDORED_AT = {"bin": "harness/bin"}
+SCRIPT_NAMES = {"bb", "prod-read", "prod-write"}
 IMPORT_BY_PATH = (
     "import importlib.machinery, importlib.util, sys\n"
     "path = sys.argv[1]\n"
@@ -474,7 +479,7 @@ class VendoredBytecodeTest(HarnessTestCase):
         files["settings/env-core.json"] = (REPO_ROOT / "settings" / "env-core.json").read_text()
         for folder, _entries in BYTECODE_MEMBERS.values():
             for path in sorted((REPO_ROOT / folder).iterdir()):
-                if path.is_file() and (path.suffix in (".py", ".json") or path.name == "bb"):
+                if path.is_file() and (path.suffix in (".py", ".json") or path.name in SCRIPT_NAMES):
                     files[f"{folder}/{path.name}"] = (path.read_text(), bool(path.stat().st_mode & 0o111))
         core = self.tmp / "core"
         core.mkdir()
@@ -496,8 +501,8 @@ class VendoredBytecodeTest(HarnessTestCase):
         env = {k: v for k, v in self.env.items() if not k.startswith("PYTHON")}
         env.update(settings["env"])
         for member, (folder, entries) in BYTECODE_MEMBERS.items():
-            scripts = repo / ".claude" / folder
-            targets = sorted(p for p in scripts.iterdir() if p.suffix == ".py" or p.name == "bb")
+            scripts = repo / ".claude" / VENDORED_AT.get(folder, folder)
+            targets = sorted(p for p in scripts.iterdir() if p.suffix == ".py" or p.name in SCRIPT_NAMES)
             self.assertTrue(targets, member)
             for name in entries:
                 proc = subprocess.run([sys.executable, str(scripts / name), "--help"], cwd=str(repo), env=env,
