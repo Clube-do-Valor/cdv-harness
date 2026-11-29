@@ -2089,8 +2089,10 @@ def cmd_away(args):
 # ---------------------------------------------------------------------------------------
 
 # Docker Compose labels every container it starts with the folder it was started from: a QA side
-# stack started inside a worktree is found by that label.
-QA_CONTAINER_FORMAT = '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
+# stack started inside a worktree is found by that label. A container started by a plain `docker run`
+# has no label: it is found by a bind mount whose source lies inside the worktree.
+QA_CONTAINER_FORMAT = ('{{.ID}}\t{{.Label "com.docker.compose.project"}}'
+                       '\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Mounts}}')
 
 
 def human_size(size):
@@ -2125,13 +2127,14 @@ def worktree_blocks(main):
 
 
 def qa_containers():
-    """(container id, compose working dir) of every container on the machine; [] without docker."""
+    """(container id, [folders it was started from or mounts]) of every container on the machine that
+    has a compose working dir or a bind mount; [] without docker."""
     docker = shutil.which("docker")
     if not docker:
         return []
     try:
-        proc = subprocess.run([docker, "ps", "-a", "--format", QA_CONTAINER_FORMAT], capture_output=True,
-                              text=True, timeout=30)
+        proc = subprocess.run([docker, "ps", "-a", "--no-trunc", "--format", QA_CONTAINER_FORMAT],
+                              capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         warn(f"docker ps failed ({exc}); QA containers are not listed")
         return []
@@ -2141,8 +2144,13 @@ def qa_containers():
     found = []
     for line in proc.stdout.splitlines():
         fields = line.split("\t")
-        if len(fields) >= 3 and fields[0] and fields[2]:
-            found.append((fields[0], fields[2]))
+        if len(fields) < 3 or not fields[0]:
+            continue
+        folders = [fields[2]] if fields[2] else []
+        if len(fields) >= 4:  # `Mounts` shows a volume by its name and a bind mount by its source path
+            folders += [m for m in fields[3].split(",") if m.startswith("/")]
+        if folders:
+            found.append((fields[0], folders))
     return found
 
 
@@ -2209,7 +2217,7 @@ def worktree_rows(repo, containers, now=None):
             "size": tree_size(path),
             "age": max(0, int((now - stamp) // 86400)),
             "runs": sorted({str(r) for r in runs if Path(r).is_dir()}),
-            "containers": [cid for cid, folder in containers if inside(folder, path)],
+            "containers": [cid for cid, folders in containers if any(inside(f, path) for f in folders)],
         })
     return main, base, rows, skipped
 
@@ -2217,14 +2225,19 @@ def worktree_rows(repo, containers, now=None):
 def remove_worktree(main, row):
     if git_out(row["path"], "status", "--porcelain"):
         raise HarnessError(f"{row['path']}: the tree changed since it was listed; left as it is")
+    # The worktree goes first and takes its own run folders with it (they are ignored files; git
+    # refuses to remove a tree holding tracked or untracked changes, and then nothing else is touched:
+    # the containers keep running and the run folders stay). Only a run folder outside the worktree is
+    # removed by hand: never a path that holds tracked files.
+    git(main, "worktree", "remove", row["path"])
     if row["containers"]:
         proc = subprocess.run([shutil.which("docker") or "docker", "rm", "-f", *row["containers"]],
                               capture_output=True, text=True)
         if proc.returncode != 0:
             warn(f"{row['path']}: docker rm exited {proc.returncode}: {proc.stderr.strip()[:200]}")
     for folder in row["runs"]:
-        shutil.rmtree(folder, ignore_errors=True)
-    git(main, "worktree", "remove", row["path"])
+        if not inside(folder, row["path"]):
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def cmd_worktrees(args):

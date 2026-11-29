@@ -68,6 +68,9 @@ class WorktreesCase(HarnessTestCase):
             f"c1\tqa-merged-run\t{self.trees['merged-run']}/src\n"
             f"c2\tqa-dirty\t{self.trees['dirty']}\n"
             f"c3\tother\t{self.tmp}/elsewhere\n"
+            # No compose label (a plain `docker run`): found by its bind mount inside the worktree.
+            f"c4\t\t\t{self.trees['merged']}/src/app,qa_sessions\n"
+            f"c5\t\t\t{self.tmp}/elsewhere/src,{self.tmp}/elsewhere/data\n"
         )
         self.docker_log.write_text("")
         return repo
@@ -153,9 +156,39 @@ class WorktreesTest(WorktreesCase):
             self.assertTrue(self.trees[name].is_dir(), name)
         self.assertEqual((self.trees["dirty"] / "dirty.txt").read_text(), "changed after the merge\n")
         removed = [c for c in self.docker_calls() if c.startswith("rm")]
-        self.assertEqual(removed, ["rm -f c1"])
+        self.assertEqual(removed, ["rm -f c4", "rm -f c1"])  # c4 by its bind mount; c3 and c5 are not ours
         # The branches stay: only the worktrees go.
         self.assertTrue(self.git(repo, "rev-parse", "--verify", "-q", "feat/merged-run").stdout.strip())
+
+    def test_worktrees_remove_never_deletes_tracked_files_of_a_run_folder(self):
+        # A repository that versions its plan folders: `.specs/features/x/plan.md` is tracked, the run
+        # file beside it is ignored. The worktree is merged and clean, so it is listed.
+        repo = self.make_consumer(name="tracked")
+        (repo / ".gitignore").write_text("run.yaml\n")
+        self.commit_all(repo, "chore: ignore run files")
+        self.git(repo, "push", "-q", "origin", "main")
+        path = self.tmp / "wt-tracked"
+        self.git(repo, "worktree", "add", "-q", "-b", "feat/tracked", str(path), "main")
+        run = path / ".specs" / "features" / "x"
+        run.mkdir(parents=True)
+        (run / "plan.md").write_text("the plan\n")
+        self.git(path, "add", ".")
+        self.git(path, "commit", "-q", "-m", "feat: x")
+        self.git(repo, "merge", "-q", "--no-ff", "-m", "Merged in feat/tracked", "feat/tracked")
+        self.git(repo, "push", "-q", "origin", "main")
+        self.git(repo, "fetch", "-q", "origin")
+        (run / "run.yaml").write_text("schema: 1\n")
+        self.docker_ps.write_text(f"c9\tqa-tracked\t{path}\n")
+
+        # The row is listed with its run folder; removing it takes the tree with the tracked plan, the
+        # ignored run file and the container, and the command succeeds (the run folder is not deleted
+        # by hand before git removes the tree, which left a half-removed worktree and exit 1).
+        proc = self.worktrees("--repo", str(repo))
+        self.assertRegex(proc.stdout, r"run folders?: 1")
+        proc = self.worktrees("--repo", str(repo), "--remove", stdin="y\n")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(path.exists())
+        self.assertEqual([c for c in self.docker_calls() if c.startswith("rm")], ["rm -f c9"])
 
     def test_worktrees_nothing_removable_exits_1_bad_repo_exits_2(self):
         repo = self.repo_with_worktrees()
