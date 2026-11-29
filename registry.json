@@ -119,7 +119,7 @@
       "owner": "augusto-henriques",
       "description": "Open or update the pull request of a branch through the host's API (`profile.pr_cli`, the bundled `bb` client for Bitbucket or `gh` for GitHub) — conventional title, the finalize description plus the `🏷️ Ticket` section with the ticket hyperlinked, the default reviewers, close-source-branch. Called by `cdv-finalize` Step 9 right after the push; triggers on its own on \"abre o PR\", \"open the PR\", \"abre os PRs dos workers\", \"atualiza a descrição do PR\", \"comenta no PR\". Claude in Chrome only as the fallback when the developer has no token and does not want to create one now; do NOT use to merge, approve or decline.",
       "path": "skills/cdv-open-pr",
-      "contentHash": "e789ff46b81c216e25d5e1bbddffa4ace30d4970946600227ce9f7e02596afb7"
+      "contentHash": "625d5fa03725327bf03bc137c639c0f3b631cdaba0eafd695d0339480674671d"
     },
     {
       "name": "cdv-pr-review",
@@ -135,7 +135,7 @@
       "owner": "augusto-henriques",
       "description": "Answer a question about production the safe way - registry data from the local copy first, production itself only for run history, the state after a deploy and the environment, always through `.claude/harness/bin/prod-read` (one SSH hop into the application container on a read-only session, rows capped, every call logged); and a production write, when one is needed, only through `.claude/harness/bin/prod-write` (a dry run in a transaction rolled back, one PRODUCTION question with what changes and the numbers, the same snippet applied once and checked against the dry run, the result on the card, never unattended). Triggers on \"olha em produção\", \"check production\", \"confere no banco de prod\", \"o job rodou hoje?\", \"subiu a migration?\", \"what does prod say\", a production step of cdv-rollout, or a production read inside cdv-debug. Do NOT use for local data questions the local copy answers, for a deploy (never), or for a smoke test that writes (production-affecting paths are the developer's).",
       "path": "skills/cdv-prod",
-      "contentHash": "9b903188215b09c62af84d592eb2b344ae1d706e83235b59ed63a8d258bbf129"
+      "contentHash": "010bd209aafc891739dec70948cb077ca4c9d5540aae65c44e6dc334793e40cb"
     },
     {
       "name": "cdv-qa",
@@ -159,7 +159,7 @@
       "owner": "augusto-henriques",
       "description": "After a pull request is merged or deployed - close the card through cdv-notion-ticket (its closing and the status of that event, a comment per production step), then list the production steps the deploy does not run by itself (migrations run by hand, configuration, backfills, flags, a worker restart, a data fix) and take the developer through them one per question, each read through cdv-prod and each write through its protocol. Triggers on \"mergeou\", \"merged\", \"foi pro ar\", \"deployed\", \"subiu em produção\", \"o que falta em produção?\", \"rollout dessa feature\". Also runs a kickoff run's after-PR answer (after_pr.py: wait for the pipeline, merge, tag) and offers the cleanup of the run's worktree. Do NOT use to merge, tag or deploy without the developer's word (a sentence in the run profile counts), before the pull request exists (cdv-finalize), or for an investigation in production (cdv-debug with cdv-prod).",
       "path": "skills/cdv-rollout",
-      "contentHash": "8f3b8dc83898567e6f38b2709821549fafe643dd70aa42bbd3b049d99aa96581"
+      "contentHash": "62504de2ced30dbe0d107a34c084318487941fb07dc53f752b6882d4bac3fdff"
     },
     {
       "name": "create-adr",
