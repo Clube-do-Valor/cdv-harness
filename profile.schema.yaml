@@ -385,6 +385,10 @@ variables:
     type: string
     required: false
     description: Script that starts the application for a worktree beside the main one and prints its address and a login link; `none` when absent.
+  worktree_setup_script:
+    type: string
+    required: false
+    description: Script that starts a run's worktree in one step - fetches the default branch, cuts the new branch given as its argument from it in a new worktree and prepares it (dependencies, environment file, local profile) - and prints the worktree's path on its last line; default `none` - the kickoff runs `git fetch` and `git worktree add` itself.
   qa_browser_cmd:
     type: string
     required: false

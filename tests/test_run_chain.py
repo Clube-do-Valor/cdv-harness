@@ -673,6 +673,35 @@ class OrchestratorProseTest(SkillProse):
             named += [f"{relative}: {m.group(0)}" for m in re.finditer(r"mcp__[A-Za-z0-9][A-Za-z0-9_-]*", text)]
         self.assertEqual(named, [])
 
+    def test_kickoff_starts_every_run_in_a_fresh_worktree(self):
+        step4 = step_text(4)
+        assert_skill_sentence(
+            self, step4, r"every run", r"fresh worktree", r"new branch", r"freshly fetched",
+            r"`profile\.default_branch`", r"before the run profile is written",
+        )
+        assert_skill_sentence(self, step4, r"through `profile\.worktree_setup_script` when (it is )?present")
+        assert_skill_sentence(
+            self, step4, r"`profile\.worktree_setup_script` (is )?`none`", r"`git fetch origin <profile\.default_branch>`",
+            r"`git worktree add -b [^`]*origin/<profile\.default_branch>`",
+        )
+        assert_skill_sentence(self, step4, r"setup script (that )?fails", r"git commands", r"go on")
+        assert_skill_sentence(self, step4, r"main checkout is never built in")
+        # The move into another thread keeps the wording of Step 6 (D35).
+        assert_skill_sentence(self, step4, r"`profile\.worktree_tool`", r"new thread", r"Step 6")
+        assert_skill_sentence(
+            self, step_text(6), r"`profile\.worktree_tool` moves the run into a new thread", r"last message",
+            r"\bfinished\b", r"names the thread that now runs the work", r"nothing will come back to it", r"relays nothing",
+        )
+        # The key is the consumer's, optional, `none` when absent.
+        schema = (REPO_ROOT / "profile.schema.yaml").read_text(encoding="utf-8")
+        block = re.search(r"^  worktree_setup_script:\n((?:    .*\n)+)", schema, re.M)
+        self.assertIsNotNone(block, "profile.schema.yaml declares no worktree_setup_script")
+        self.assertRegex(block.group(1), r"required: false")
+        self.assertRegex(block.group(1), r"prints the worktree's path")
+        self.assertRegex(block.group(1), r"`none`")
+        # Every proposal is a worktree run.
+        self.assertRegex(SKILL.read_text(encoding="utf-8"), r"`propose_profile\.py` always\s+proposes `workspace: worktree`")
+
     def test_thread_left_behind_says_it_is_finished_and_goes_quiet(self):
         kickoff = SKILL.read_text(encoding="utf-8")
         grilling = GRILLING.read_text(encoding="utf-8")

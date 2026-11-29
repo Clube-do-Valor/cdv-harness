@@ -157,6 +157,13 @@ for the plan: carry it into the grilling.
 
 ## Step 4 - Write and validate the run profile
 
+Every run that builds starts in a fresh worktree, on a new branch cut from the freshly fetched default branch, whatever its track, before the run profile is written: fetch `profile.default_branch` from the remote and cut the branch `<prefix>/<feature>` (a prefix of `profile.branch_prefixes`) from it in a new worktree, through `profile.worktree_setup_script` when present.
+`profile.worktree_setup_script` is the repository's one step that fetches, cuts the worktree and prepares it (dependencies, environment file, local profile), called as `<script> <branch>` from the main checkout; it prints the worktree's path on its last line.
+With `profile.worktree_setup_script` `none`, run `git fetch origin <profile.default_branch>`, then `git worktree add -b <branch> ../<profile.repo_name>-<feature> origin/<profile.default_branch>`.
+A setup script that fails is a mechanical step: run the two git commands above instead, note it in the work folder and go on.
+From then on the run works in that worktree: the work folder (with `signals.json`), the run profile, the skills and the scripts are read and written there, and the main checkout is never built in.
+When `profile.worktree_tool` is set, the run then moves into a new thread working in that worktree, and this thread ends as Step 6 says.
+
 When the screen is answered (on a small track, its one `after_pr` question), write the run
 profile file from the script's output, unedited:
 
