@@ -7,9 +7,13 @@ The signals are a JSON object the kickoff fills from the request and the reposit
 below is required, and an unknown key, a missing key or a value outside its set exits 2 naming
 the key, with nothing on stdout. Each `--answer` is the developer's answer on the question screen:
 it sets that run profile key, and every key that follows from it is derived again (an answer
-`track=big` also changes the mode, the rounds, the review...); `optional=none` declines every
-optional step. The run profile goes to stdout in the flat format of door 1, or into the file of
-`--out` (nothing on stdout then); `run_profile.py validate` accepts it.
+`track=urgent` also changes the planning, the builder, the review...); `optional=none` declines
+every optional step; `after_pr=merge-and-deploy` with `after_pr_sentence=<his words>` records what
+happens after the pull request. `urgent` is never derived: the developer chooses it. `workspace` is
+always `worktree` and cannot be answered. Answers that contradict each other (a merge with no
+sentence, `approved_by=judge` with a merge) exit 2. The run profile goes to stdout in the flat
+format of door 1, or into the file of `--out` (nothing on stdout then); `run_profile.py validate`
+accepts it.
 """
 
 import argparse
@@ -22,17 +26,24 @@ sys.dont_write_bytecode = True  # nothing written beside the vendored scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from run_common import (  # noqa: E402
+    AFTER_PR_STOP,
     BAD_INPUT,
     INVESTIGATE,
     OK,
     OPTIONAL_STEPS,
     RUN_LISTS,
+    RUN_OPTIONAL,
     RUN_SCALARS,
     SLUG_RE,
     STAGES,
+    TEXT,
     ScriptError,
     render,
 )
+from run_profile import validate_text  # noqa: E402
+
+# The set of every key an answer may set, scalar or after-PR.
+ALLOWED = dict(RUN_SCALARS, **RUN_OPTIONAL)
 
 BOOL = "bool"
 COUNT = "count"
@@ -47,23 +58,23 @@ SIGNALS = {
     "changes_existing_screen": BOOL,
     "appearance_decision": BOOL,
     "external_integration": "list",
+    "external_integration_changed": BOOL,
     "access_kernel": BOOL,
     "money_or_contract": BOOL,
     "one_way_door": BOOL,
     "repositories": (COUNT, 1),
-    "main_checkout_free": BOOL,
     "origin": ("card", "chat-thread", "brief", "direct"),
     "waiting_reply": BOOL,
     "owner_must_validate": BOOL,
     "no_precedent": BOOL,
 }
 
-# The keys an answer on the screen may set; the others follow from them.
+# The keys an answer on the screen (or the developer's words) may set; the others follow from them.
+# `workspace` is not one: every run is proposed in a worktree (D8).
 ANSWERABLE = [
     "track",
     "mode",
     "planning",
-    "workspace",
     "builder",
     "builder_role",
     "verify_rounds",
@@ -71,7 +82,12 @@ ANSWERABLE = [
     "review",
     "qa",
     "optional",
+    "after_pr",
+    "after_pr_sentence",
+    "approved_by",
 ]
+# The tracks with no plan file: the request and the developer's answers are the spec.
+NO_PLAN_TRACKS = ("small", "urgent")
 
 
 def check_signals(signals):
@@ -125,9 +141,13 @@ def parse_answers(pairs):
                 if item not in OPTIONAL_STEPS:
                     raise ScriptError(f"answer: optional step `{item}` is not one of {', '.join(OPTIONAL_STEPS)}")
             answers[key] = items
+        elif ALLOWED[key] == TEXT:
+            if not value or "\n" in value or "\r" in value:
+                raise ScriptError(f"answer: `{key}` takes the developer's words on one line")
+            answers[key] = value
         else:
-            if value not in RUN_SCALARS[key]:
-                raise ScriptError(f"answer: `{key}={value}` is outside its set ({', '.join(RUN_SCALARS[key])})")
+            if value not in ALLOWED[key]:
+                raise ScriptError(f"answer: `{key}={value}` is outside its set ({', '.join(ALLOWED[key])})")
             answers[key] = value
     return answers
 
@@ -135,7 +155,8 @@ def parse_answers(pairs):
 def big_signal(s):
     return (
         (s["new_screen"] and s["screen_audience_other"])
-        or bool(s["external_integration"])
+        # an integration only read from, with nothing exchanged changed, does not make a run big (D9)
+        or (bool(s["external_integration"]) and s["external_integration_changed"])
         or s["access_kernel"]
         or s["repositories"] > 1
         or s["migration"] == "data"
@@ -156,14 +177,14 @@ def propose(s, answers=None):
     else:
         track = "medium"
     track = pick("track", track)
-    small = track == "small"
+    no_plan = track in NO_PLAN_TRACKS
 
     if s["intent"] == "investigate":
         mode = "investigate"
     else:
-        mode = "autonomous" if small else "plan-then-build"
+        mode = "autonomous" if no_plan else "plan-then-build"
     mode = pick("mode", mode)
-    planning = pick("planning", "none" if small else "tlc-spec-lean")
+    planning = pick("planning", "none" if no_plan else "tlc-spec-lean")
     risk = s["access_kernel"] or s["money_or_contract"] or s["one_way_door"]
     screen = s["new_screen"] or s["changes_existing_screen"]
     if not screen:
@@ -189,16 +210,21 @@ def propose(s, answers=None):
         "track": track,
         "mode": mode,
         "planning": planning,
-        "workspace": pick("workspace", "main" if s["main_checkout_free"] and track != "big" else "worktree"),
-        "builder": pick("builder", "inline" if small else "child"),
+        "workspace": "worktree",  # every run starts in a fresh worktree; `main` only validates
+        "builder": pick("builder", "inline" if no_plan else "child"),
         "builder_role": pick("builder_role", "builder_risk" if risk else "builder"),
         "verify_rounds": pick("verify_rounds", "1"),  # one round on every track
         "fault_injection": pick("fault_injection", "true" if risk else "false"),
-        "review": pick("review", "none" if small else "bugs-and-regressions"),
+        # urgent keeps both readers; only small skips the code review
+        "review": pick("review", "none" if track == "small" else "bugs-and-regressions"),
         "qa": pick("qa", qa),
         "unattended": "own-test-records",
+        "after_pr": pick("after_pr", AFTER_PR_STOP),  # the proposed answer: stop at the open pull request
+        "approved_by": pick("approved_by", "user"),
         "optional": pick("optional", optional),
     }
+    if "after_pr_sentence" in answers:
+        values["after_pr_sentence"] = answers["after_pr_sentence"]
     if mode == INVESTIGATE:
         chain = [INVESTIGATE]
     else:
@@ -241,7 +267,10 @@ def main(argv=None):
         signals = read_signals(args.signals)
         check_signals(signals)
         answers = parse_answers(args.answer)
-        text = render(propose(signals, answers), list(RUN_SCALARS), list(RUN_LISTS))
+        text = render(propose(signals, answers), list(RUN_SCALARS) + list(RUN_OPTIONAL), list(RUN_LISTS))
+        problems = validate_text(text)
+        if problems:  # answers that contradict each other (a judge with a merge, a merge with no words)
+            raise ScriptError("answer: " + problems[0].split(": ", 1)[1])
         if args.out:
             write_out(Path(args.out), text)
     except ScriptError as error:

@@ -29,4 +29,4 @@ Shared reference, vendored to `.claude/harness/references/`. Load it when the se
 
 ## A run on the main checkout does not need this page
 
-A run with `workspace: main` (small work: ≤ ~3 files, no migration, no new screen, and a free main checkout) runs on the main checkout after `profile.bring_branch_script` confirmed no other session's WIP is there — no worktree, no guard, the container prefix (`profile.cmd_container_exec`) works as usual.
+A run with `workspace: main` (a run profile written before every run started in a worktree: `propose_profile.py` no longer proposes `main`, which still validates) runs on the main checkout after `profile.bring_branch_script` confirmed no other session's WIP is there — no worktree, no guard, the container prefix (`profile.cmd_container_exec`) works as usual.

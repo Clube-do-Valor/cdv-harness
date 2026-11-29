@@ -5,9 +5,11 @@
 
 Prints one line per error, `<file>:<line>: <key>: <problem>`, and exits 1 when there is any; exits
 0 when the file is valid and 2 when it cannot be read. A run profile is flat `key: value` lines and
-`- item` lists: every scalar key of door 1, the lists `optional`, `stops` and `chain`, and optional
-role lines `role_<role>: <account> <model alias> <effort>` that win over the repository profile's
-line for this run. No other key is accepted.
+`- item` lists: every scalar key of door 1, the lists `optional`, `stops` and `chain`, the optional
+after-PR keys (`after_pr`, `after_pr_sentence`, `approved_by`; absent = `stop` and `user`), and
+optional role lines `role_<role>: <account> <model alias> <effort>` that win over the repository
+profile's line for this run. No other key is accepted. An `after_pr` other than `stop` needs
+`after_pr_sentence`, and is refused with `approved_by: judge`.
 """
 
 import argparse
@@ -18,6 +20,7 @@ sys.dont_write_bytecode = True  # nothing written beside the vendored scripts
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from run_common import (  # noqa: E402
+    AFTER_PR_STOP,
     ALL_STAGES,
     BAD_INPUT,
     EFFORTS,
@@ -26,9 +29,11 @@ from run_common import (  # noqa: E402
     OK,
     ROLE_KEYS,
     RUN_LISTS,
+    RUN_OPTIONAL,
     RUN_SCALARS,
     SLUG_RE,
     STAGES,
+    TEXT,
     parse_lines,
 )
 
@@ -78,6 +83,15 @@ def validate_text(text):
                     problems.append(f"{number}: {key}: `{value}` is not a kebab-case slug")
             elif value not in allowed:
                 problems.append(f"{number}: {key}: `{value}` is not one of {', '.join(allowed)}")
+        elif key in RUN_OPTIONAL:
+            allowed = RUN_OPTIONAL[key]
+            if isinstance(value, list):
+                problems.append(f"{number}: {key}: must be a value, not a list")
+            elif allowed == TEXT:
+                if not value.strip():
+                    problems.append(f"{number}: {key}: empty: write the developer's words")
+            elif value not in allowed:
+                problems.append(f"{number}: {key}: `{value}` is not one of {', '.join(allowed)}")
         elif key in RUN_LISTS:
             if not isinstance(value, list):
                 problems.append(f"{number}: {key}: must be a list of `- item` lines")
@@ -103,6 +117,26 @@ def validate_text(text):
         for item in stops["stops"]:
             if item in ALL_STAGES and item not in stops["chain"]:
                 problems.append(f"{seen['stops']}: stops: `{item}` is not a stage of the chain")
+    problems += check_after_pr(entries, seen)
+    return problems
+
+
+def check_after_pr(entries, seen):
+    """The after-PR keys together: a merge needs the developer's sentence, and a plan a judge
+    approved stops at the open pull request (D20, D21)."""
+    values = {key: value for _n, key, value in entries if key in RUN_OPTIONAL and isinstance(value, str)}
+    after_pr = values.get("after_pr", AFTER_PR_STOP)
+    if after_pr == AFTER_PR_STOP or after_pr not in RUN_OPTIONAL["after_pr"]:
+        return []  # nothing to merge, or the value is already reported
+    line = seen["after_pr"]
+    problems = []
+    if values.get("approved_by") == "judge":
+        problems.append(
+            f"{line}: after_pr: `{after_pr}` with `approved_by: judge`: a plan a judge approved is built up to"
+            f" the open pull request and no further (`after_pr: {AFTER_PR_STOP}`)"
+        )
+    if "after_pr_sentence" not in values:
+        problems.append(f"{line}: after_pr_sentence: missing: `after_pr: {after_pr}` records the developer's words")
     return problems
 
 

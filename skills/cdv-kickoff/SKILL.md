@@ -3,8 +3,9 @@ name: cdv-kickoff
 description: >
   Start a feature or a fix larger than a one-liner with one command - read the request (a card link,
   a chat thread, a brief) and the repository, propose the run profile through its scripts (track
-  small/medium/big, mode, chain, workspace, roles, optional steps), ask one question screen for
-  medium and big work and none for small, write and validate the run profile, then run the chain
+  small/medium/big/urgent, chain, roles, optional steps, what happens after the pull request), ask
+  one question screen (track, optional steps, after the pull request; on small only the after-PR
+  question), write and validate the run profile, then run the chain
   (grilling, tlc-spec-lean plan, build, the tlc review and the code review together, one fix pass,
   browser QA, PR, pipeline, card)
   with no prompt per stage, stopping only where the profile says. Triggers on "start this feature",
@@ -65,9 +66,9 @@ profile itself always comes from `propose_profile.py`.
 | `new_screen`, `screen_audience_other` | a new screen; its users are not the developer |
 | `changes_existing_screen`, `appearance_decision` | an existing screen changes; how something looks is to be decided |
 | `external_integration` | the external systems the change talks to, as a list (empty when none) |
+| `external_integration_changed` | the change writes to one of them or changes what is exchanged with it (fields, format, events); `false` when it only reads |
 | `access_kernel`, `money_or_contract`, `one_way_door` | the change touches access or permission, money or a contract, or something hard to reverse |
 | `repositories` | how many repositories change |
-| `main_checkout_free` | the main checkout has no uncommitted work and no other session in it (`git status`, the process list) |
 | `origin`, `waiting_reply` | `card`, `chat-thread`, `brief` or `direct`; someone is waiting for an answer |
 | `owner_must_validate` | a business rule someone must confirm before the build |
 | `no_precedent` | nothing like it exists in the code yet |
@@ -84,15 +85,34 @@ output. The output is the proposed run profile.
 ## Step 3 - The screen
 
 State the track in one line first, with the two or three signals that set it, so a wrong track is
-corrected before anything runs.
+corrected before anything runs. Then give the one-line summary of the run: the track, the QA, what
+happens after the pull request, and how it runs. The one-line summary says the run is "plan, then
+build" on every track (on small and urgent, which have no plan file, the request and the
+developer's answers are the plan). When the developer says "step by step", now or at any later
+point, run `propose_profile.py` again with `--answer mode=step-by-step` and write the run profile
+again: every stage then becomes a stop.
 
-- On a small track, state the profile in one line (track, mode, workspace, QA, what happens next)
-  and ask no question: go on to Step 4. The developer corrects it in a free message if it is wrong.
-- On a medium or big track, ask one question screen of at most four questions, in a single
-  `AskUserQuestion` call. Read [interview-principles.md](../cdv-grilling/references/interview-principles.md)
-  before writing it. Ask about the values that change the run the most, in this order: `track`,
-  `mode`, `workspace`, then the `optional` steps (multi-select) when any is proposed, or
-  `builder_role` when none is.
+The screen never asks `mode` or `workspace`: the mode is "plan, then build" unless the developer
+says "step by step", and every run is built in a fresh worktree (`propose_profile.py` always
+proposes `workspace: worktree`).
+
+- On a small track, ask only the `after_pr` question, in a single `AskUserQuestion` call, then go
+  on to Step 4. The developer corrects any other value in a free message.
+- On a medium, big or urgent track, ask one question screen of at most three questions in a single `AskUserQuestion` call: `track` (with `urgent` among its options), the `optional` steps (multi-select) when any is proposed, and `after_pr`.
+  Read [interview-principles.md](../cdv-grilling/references/interview-principles.md) before
+  writing it.
+- `urgent` is never proposed: the developer chooses it, on the screen or in the request (then run
+  `propose_profile.py` again with `--answer track=urgent` before the screen). Its option says what
+  it gives: no plan file (the request and the answers are the spec), the build in this session,
+  the tlc review and the code review together, browser QA only when a screen changes, then the
+  pull request.
+- The `after_pr` question is asked on every track, small and urgent included, before the build starts: stop at the open pull request (`stop`), merge when the pipeline is green (`merge-when-green`), or merge and deploy (`merge-and-deploy`).
+- When the developer gives a merge-and-deploy sentence (on the screen, in the request or at any later time), run `propose_profile.py` again with the screen's answers plus `--answer after_pr=merge-and-deploy` (or `merge-when-green`) and `--answer after_pr_sentence=<the developer's words>`, the developer's words unchanged, then write the run profile again and validate it.
+  An option picked on the dialog is recorded with the option's label as the sentence. A merge
+  with no sentence exits `2`.
+- With `approved_by: judge` (a plan a judge approved while the developer was away) `after_pr`
+  stays `stop`: the merge and the deploy wait until the developer has read the plan, and both
+  `propose_profile.py` and `run_profile.py validate` refuse any other value, naming `after_pr`.
 - The recommended option of every question is the proposed value, labelled as recommended, with
   the signal behind it in one line.
 - Each option carries its consequence in one line: what the developer gets, what it costs, what
@@ -108,7 +128,7 @@ for the plan: carry it into the grilling.
 
 ## Step 4 - Write and validate the run profile
 
-When the screen is answered (or, on a small track, right after the one line), write the run
+When the screen is answered (on a small track, its one `after_pr` question), write the run
 profile file from the script's output, unedited:
 
 - with a plan (`planning: tlc-spec-lean`): `.specs/features/<feature>/run.yaml`, the work folder

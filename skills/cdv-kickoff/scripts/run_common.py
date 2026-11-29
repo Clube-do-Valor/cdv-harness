@@ -53,7 +53,7 @@ STOP_EVENTS = ["plan-approval", "external-write", "production-write", "report"]
 RUN_SCALARS = {
     "schema": ("1",),
     "feature": "slug",
-    "track": ("small", "medium", "big"),
+    "track": ("small", "medium", "big", "urgent"),
     "mode": ("investigate", "plan-then-build", "autonomous", "step-by-step"),
     "planning": ("none", "tlc-spec-lean"),
     "workspace": ("main", "worktree"),
@@ -64,6 +64,15 @@ RUN_SCALARS = {
     "review": ("none", "bugs-and-regressions"),
     "qa": ("none", "browser-local", "browser-external-test-records"),
     "unattended": ("own-test-records",),
+}
+# Door 1, the after-PR keys: optional, so a run profile written before them still validates. Absent
+# means `after_pr: stop` and `approved_by: user`. `text` is the developer's words, one quoted line.
+TEXT = "text"
+AFTER_PR_STOP = "stop"
+RUN_OPTIONAL = {
+    "after_pr": (AFTER_PR_STOP, "merge-when-green", "merge-and-deploy"),
+    "after_pr_sentence": TEXT,
+    "approved_by": ("user", "judge"),
 }
 # Door 1 lists, and `chain` (settled additively, Landing row 10).
 RUN_LISTS = {
@@ -92,6 +101,8 @@ def _scalar(text):
         return None
     if text[0] in "\"'":
         quote = text[0]
+        if len(text) > 1 and text.endswith(quote):
+            return text[1:-1]  # the whole line is one quoted value, quotes inside it kept
         end = text.find(quote, 1)
         return text[1:end] if end > 0 else text[1:]
     return re.split(r"\s#", text, maxsplit=1)[0].rstrip()
@@ -136,8 +147,12 @@ def parse_flat(text):
 
 
 def render(values, scalars, lists):
-    """The run profile as text: the scalar keys in order, then each list."""
-    lines = [f"{key}: {values[key]}" for key in scalars if key in values]
+    """The run profile as text: the scalar keys in order, then each list. A `text` value is quoted."""
+    lines = [
+        f'{key}: "{values[key]}"' if RUN_OPTIONAL.get(key) == TEXT else f"{key}: {values[key]}"
+        for key in scalars
+        if key in values
+    ]
     for key in lists:
         lines.append(f"{key}:")
         lines += [f"  - {item}" for item in values.get(key, [])]

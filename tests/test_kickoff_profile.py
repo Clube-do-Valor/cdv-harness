@@ -24,11 +24,11 @@ BASE_SIGNALS = {
     "changes_existing_screen": False,
     "appearance_decision": False,
     "external_integration": [],
+    "external_integration_changed": False,
     "access_kernel": False,
     "money_or_contract": False,
     "one_way_door": False,
     "repositories": 1,
-    "main_checkout_free": True,
     "origin": "direct",
     "waiting_reply": False,
     "owner_must_validate": False,
@@ -37,8 +37,15 @@ BASE_SIGNALS = {
 MEDIUM = {"files_estimate": 6}
 BIG = {"files_estimate": 6, "repositories": 2}
 TRACKS = {"small": {}, "medium": MEDIUM, "big": BIG}
-# Every track the kickoff screen offers as an answer. `urgent` is added here when the kickoff gains it.
-ANSWERED_TRACKS = ("small", "medium", "big")
+# Every track the kickoff screen offers as an answer; `urgent` is never derived from the signals.
+ANSWERED_TRACKS = ("small", "medium", "big", "urgent")
+# Every signal set the tests propose from: each derived track, each intent, risky or not, screens.
+SIGNAL_SETS = [
+    dict(TRACKS[track], intent=intent, **extra)
+    for track in TRACKS
+    for intent in ("build", "investigate")
+    for extra in ({}, {"access_kernel": True}, {"new_screen": True}, {"external_integration": ["crm"]})
+]
 
 
 def parse(text):
@@ -80,6 +87,23 @@ def sentences(text):
     return parts
 
 
+def assert_skill_sentence(case, text, *patterns):
+    """Some one sentence of `text` holds every pattern; returns the sentences that do."""
+    regexes = [re.compile(p, re.I) for p in patterns]
+    found = [s for s in sentences(text) if all(r.search(s) for r in regexes)]
+    case.assertTrue(found, f"no sentence of {SKILL.name} holds all of {patterns}")
+    return found
+
+
+def step_text(number):
+    """The text of `## Step <number>` of the kickoff skill, up to the next step."""
+    text = SKILL.read_text(encoding="utf-8")
+    match = re.search(rf"^## Step {number} .*?(?=^## )", text, re.M | re.S)
+    if not match:
+        raise AssertionError(f"{SKILL.name} has no `## Step {number}` section")
+    return match.group(0)
+
+
 class ProposeCase(HarnessTestCase):
     def propose(self, *answers, **overrides):
         signals = dict(BASE_SIGNALS, **overrides)
@@ -110,7 +134,8 @@ class ProposeProfileTest(ProposeCase):
     def test_each_big_signal_makes_the_track_big(self):
         cases = {
             "new screen for another audience": {"new_screen": True, "screen_audience_other": True},
-            "external integration, one file": {"external_integration": ["crm"], "files_estimate": 1},
+            "external integration written to, one file": {
+                "external_integration": ["crm"], "external_integration_changed": True, "files_estimate": 1},
             "access kernel": {"access_kernel": True},
             "two repositories": {"repositories": 2},
             "data migration": {"migration": "data"},
@@ -173,12 +198,97 @@ class ProposeProfileTest(ProposeCase):
         self.assertEqual(self.propose(changes_existing_screen=True)["qa"], "browser-local")
         self.assertEqual(self.propose(new_screen=True, external_integration=["crm"])["qa"], "browser-external-test-records")
 
-    def test_workspace_main_only_when_free_and_not_big(self):
-        cases = [("small", True, "main"), ("medium", True, "main"), ("big", True, "worktree"), ("medium", False, "worktree")]
-        for track, free, workspace in cases:
-            with self.subTest(track=track, free=free):
-                profile = self.on_track(track, main_checkout_free=free)
-                self.assertEqual((profile["track"], profile["workspace"]), (track, workspace))
+    def test_read_only_integration_does_not_count_toward_big(self):
+        cases = [
+            ("no integration, 5 files", {"external_integration": [], "external_integration_changed": False,
+                                         "files_estimate": 5}, "medium"),
+            ("integration written to", {"external_integration": ["crm"], "external_integration_changed": True}, "big"),
+            ("integration only read, 2 files", {"external_integration": ["crm"], "external_integration_changed": False,
+                                                "files_estimate": 2}, "small"),
+        ]
+        for name, overrides, track in cases:
+            with self.subTest(case=name):
+                self.assertEqual(self.propose(**overrides)["track"], track)
+        # The new signal is required like every other: missing or not a boolean exits 2 naming it.
+        signals = dict(BASE_SIGNALS)
+        del signals["external_integration_changed"]
+        for bad in (signals, dict(BASE_SIGNALS, external_integration_changed="yes")):
+            proc = script("propose_profile.py", "--signals", json.dumps(bad))
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("external_integration_changed", proc.stderr)
+
+    def test_urgent_track_derives_inline_without_plan_and_one_round(self):
+        for name, signals in (("small", {}), ("medium", MEDIUM), ("big", BIG), ("risky", {"access_kernel": True})):
+            with self.subTest(signals=name):
+                profile = self.propose("track=urgent", **signals)
+                self.assertEqual(
+                    {key: profile[key] for key in ("track", "planning", "builder", "verify_rounds", "review", "qa")},
+                    {"track": "urgent", "planning": "none", "builder": "inline", "verify_rounds": "1",
+                     "review": "bugs-and-regressions", "qa": "none"},
+                )
+        for screen in ("new_screen", "changes_existing_screen"):
+            with self.subTest(screen=screen):
+                self.assertEqual(self.propose("track=urgent", **{screen: True})["qa"], "browser-local")
+        for signals in SIGNAL_SETS:  # chosen by the developer, never derived
+            with self.subTest(derived=signals):
+                self.assertNotEqual(self.propose(**signals)["track"], "urgent")
+
+    def test_step_by_step_answer_sets_the_mode(self):
+        for track in ANSWERED_TRACKS:
+            with self.subTest(track=track):
+                profile = self.propose(f"track={track}", "mode=step-by-step")
+                self.assertEqual((profile["track"], profile["mode"]), (track, "step-by-step"))
+                self.assertEqual(profile["stops"], profile["chain"])
+        self.assertSentence(r"step by step", r"`--answer mode=step-by-step`")
+
+    def test_workspace_is_always_worktree_and_main_still_validates(self):
+        for signals in SIGNAL_SETS:
+            with self.subTest(signals=signals):
+                self.assertEqual(self.propose(**signals)["workspace"], "worktree")
+        for track in ANSWERED_TRACKS:
+            with self.subTest(answer=track):
+                self.assertEqual(self.propose(f"track={track}")["workspace"], "worktree")
+        refused = script("propose_profile.py", "--signals", json.dumps(BASE_SIGNALS), "--answer", "workspace=main")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("workspace", refused.stderr)
+        # A run profile written on v0.4.0 - `workspace: main`, none of the after-PR keys - still validates.
+        old = self.tmp / "old-run.yaml"
+        old.write_text(VALID_RUN)
+        self.assertIn("workspace: main\n", VALID_RUN)
+        self.assertNotIn("after_pr", VALID_RUN)
+        validated = script("run_profile.py", "validate", old)
+        self.assertEqual(validated.returncode, 0, validated.stdout)
+
+    def test_merge_and_deploy_records_after_pr_and_his_sentence(self):
+        words = "merge and deploy it when it's green, \"tag it\" = done # today"
+        args = ["--signals", json.dumps(dict(BASE_SIGNALS, **MEDIUM)),
+                "--answer", "after_pr=merge-and-deploy", "--answer", f"after_pr_sentence={words}"]
+        proc = script("propose_profile.py", *args)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertIn("after_pr: merge-and-deploy", lines)
+        self.assertIn(f'after_pr_sentence: "{words}"', lines)
+        out = self.tmp / "run.yaml"
+        out.write_text(proc.stdout)
+        validated = script("run_profile.py", "validate", out)
+        self.assertEqual(validated.returncode, 0, validated.stdout)
+        # Whoever reads the run profile later (the rollout) gets his words back unchanged.
+        read = subprocess.run(
+            [sys.executable, "-c", "import sys; from run_common import parse_flat; "
+             "print(parse_flat(open(sys.argv[1], encoding='utf-8').read())['after_pr_sentence'])", str(out)],
+            capture_output=True, text=True, cwd=str(SCRIPTS), env={"PYTHONDONTWRITEBYTECODE": "1"},
+        )
+        self.assertEqual(read.returncode, 0, read.stderr)
+        self.assertEqual(read.stdout, words + "\n")
+        # No sentence, no record: a merge without his words is refused, naming the key.
+        bare = script("propose_profile.py", "--signals", json.dumps(BASE_SIGNALS), "--answer", "after_pr=merge-and-deploy")
+        self.assertEqual(bare.returncode, 2)
+        self.assertIn("after_pr_sentence", bare.stderr)
+        self.assertSentence(r"merge.and.deploy|merge and deploy", r"after_pr_sentence=",r"(his|the developer's) (own )?words",
+                            r"unchanged")
+
+    def assertSentence(self, *patterns):
+        return assert_skill_sentence(self, SKILL.read_text(encoding="utf-8"), *patterns)
 
     def test_builder_inline_for_small_child_otherwise(self):
         for track, builder in (("small", "inline"), ("medium", "child"), ("big", "child")):
@@ -328,6 +438,10 @@ class RunProfileTest(HarnessTestCase):
             "track outside its set": (None, ("track: medium", "track: huge"), "track"),
             "verify_rounds over 3": (None, ("verify_rounds: 2", "verify_rounds: 4"), "verify_rounds"),
             "inherit role": (None, ("role_builder: personal sonnet high", "role_builder: personal inherit high"), "role_builder"),
+            "after_pr outside its set": ("after_pr: deploy-now\n", None, "after_pr"),
+            "approved_by outside its set": ("approved_by: robot\n", None, "approved_by"),
+            "after_pr_sentence empty": ('after_pr_sentence: ""\n', None, "after_pr_sentence"),
+            "merge without his sentence": ("after_pr: merge-when-green\n", None, "after_pr_sentence"),
         }
         for name, (extra, swap, key) in cases.items():
             with self.subTest(case=name):
@@ -350,6 +464,29 @@ class RunProfileTest(HarnessTestCase):
                 result = self.validate(proc.stdout)
                 self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_judge_approval_refuses_after_pr_other_than_stop(self):
+        sentence = 'after_pr_sentence: "merge and deploy when green"\n'
+        cases = [
+            ("judge", "merge-and-deploy", 1),
+            ("judge", "merge-when-green", 1),
+            ("judge", "stop", 0),
+            ("user", "merge-and-deploy", 0),
+        ]
+        for approved_by, after_pr, code in cases:
+            with self.subTest(approved_by=approved_by, after_pr=after_pr):
+                proc = self.validate(VALID_RUN + f"approved_by: {approved_by}\nafter_pr: {after_pr}\n" + sentence)
+                self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
+                if code:
+                    problems = proc.stdout.splitlines()
+                    self.assertEqual(len(problems), 1, problems)
+                    self.assertIn(": after_pr: ", problems[0])
+        # The proposal holds the same line: a judge with a merge is refused there too, naming `after_pr`.
+        proc = script("propose_profile.py", "--signals", json.dumps(BASE_SIGNALS), "--answer", "approved_by=judge",
+                      "--answer", "after_pr=merge-and-deploy", "--answer", "after_pr_sentence=merge and deploy")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("after_pr", proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
     def test_missing_key_and_chain_out_of_order_are_invalid(self):
         proc = self.validate(VALID_RUN.replace("qa: browser-local\n", ""))
         self.assertEqual(proc.returncode, 1)
@@ -362,20 +499,41 @@ class RunProfileTest(HarnessTestCase):
 class SkillProse(unittest.TestCase):
     def assertSentence(self, *patterns):
         """Some one sentence of the skill holds every pattern."""
-        regexes = [re.compile(p, re.I) for p in patterns]
-        found = [s for s in sentences(SKILL.read_text(encoding="utf-8")) if all(r.search(s) for r in regexes)]
-        self.assertTrue(found, f"no sentence of {SKILL.name} holds all of {patterns}")
-        return found
+        return assert_skill_sentence(self, SKILL.read_text(encoding="utf-8"), *patterns)
 
 
 class KickoffSkillTest(SkillProse):
-    def test_small_track_states_one_line_and_asks_nothing(self):
-        self.assertSentence(r"small track", r"one line", r"(asks?|ask) no question|no question")
-
-    def test_medium_and_big_ask_one_screen_of_four_questions_at_most(self):
-        self.assertSentence(r"medium or big track", r"one question screen", r"at most four questions")
+    def test_medium_big_and_urgent_ask_one_screen_of_three_questions_at_most(self):
+        self.assertSentence(r"medium, big or urgent track", r"one question screen", r"at most three questions")
         self.assertSentence(r"recommended option", r"proposed value")
         self.assertSentence(r"each option", r"consequence")
+
+    def test_kickoff_screen_asks_track_optional_and_after_pr_only(self):
+        screen = step_text(3)
+        # What the screen asks: the track (with `urgent`), the optional steps, and `after_pr`.
+        assert_skill_sentence(self, screen, r"one question screen", r"`track`", r"`urgent`", r"`optional`", r"`after_pr`")
+        # Never mode or workspace: said once, and no sentence of the screen asks either.
+        assert_skill_sentence(self, screen, r"never asks?", r"`mode`", r"`workspace`")
+        for sentence in sentences(screen):
+            if re.search(r"\bask", sentence, re.I) and re.search(r"`(mode|workspace)`", sentence):
+                with self.subTest(sentence=sentence):
+                    self.assertRegex(sentence, r"(?i)\bnever\b")
+        self.assertNotRegex(screen, r"`builder_role` when none is")
+        # The one-line summary says the run is plan, then build.
+        assert_skill_sentence(self, screen, r"one-line summary", r'"plan, then build"')
+
+    def test_after_pr_is_asked_on_every_track_before_the_build(self):
+        screen = step_text(3)
+        assert_skill_sentence(self, screen, r"`after_pr`", r"every track", r"small", r"urgent", r"before the build")
+        # The small track, which asked nothing, now asks that one question and only it.
+        assert_skill_sentence(self, screen, r"small track", r"only the `after_pr` question")
+        self.assertNotRegex(SKILL.read_text(encoding="utf-8"), r"(?i)small track[^.]*ask no question")
+        # The proposal carries the question's recommended value on every track: stop at the open PR.
+        for track in ANSWERED_TRACKS:
+            with self.subTest(track=track):
+                proc = script("propose_profile.py", "--signals", json.dumps(BASE_SIGNALS), "--answer", f"track={track}")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(parse(proc.stdout)["after_pr"], "stop")
 
     def test_writes_the_profile_and_gates_on_validate(self):
         self.assertSentence(r"screen is answered|answers? (on|of) the screen", r"writes? the run profile")
