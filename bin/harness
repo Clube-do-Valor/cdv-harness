@@ -2074,6 +2074,196 @@ def cmd_away(args):
     return 0
 
 
+# ---------------------------------------------------------------------------------------
+# worktrees: the merged, clean worktrees of a repository, removed after a yes (D28)
+# ---------------------------------------------------------------------------------------
+
+# Docker Compose labels every container it starts with the folder it was started from: a QA side
+# stack started inside a worktree is found by that label.
+QA_CONTAINER_FORMAT = '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.project.working_dir"}}'
+
+
+def human_size(size):
+    for unit in ("B", "KB", "MB"):
+        if size < 1024:
+            return f"{size} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def tree_size(path):
+    total = 0
+    for folder, _dirs, files in os.walk(path, onerror=lambda _error: None):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(folder, name)).st_size
+    return total
+
+
+def worktree_blocks(main):
+    """`git worktree list --porcelain` as one dict per worktree, the main one first."""
+    blocks, current = [], {}
+    for line in git_out(main, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if not line:
+            if current:
+                blocks.append(current)
+            current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    return blocks
+
+
+def qa_containers():
+    """(container id, compose working dir) of every container on the machine; [] without docker."""
+    docker = shutil.which("docker")
+    if not docker:
+        return []
+    try:
+        proc = subprocess.run([docker, "ps", "-a", "--format", QA_CONTAINER_FORMAT], capture_output=True,
+                              text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        warn(f"docker ps failed ({exc}); QA containers are not listed")
+        return []
+    if proc.returncode != 0:
+        warn(f"docker ps exited {proc.returncode}; QA containers are not listed")
+        return []
+    found = []
+    for line in proc.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) >= 3 and fields[0] and fields[2]:
+            found.append((fields[0], fields[2]))
+    return found
+
+
+def inside(path, folder):
+    path, folder = os.path.normpath(path), os.path.normpath(folder)
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def worktree_repo(repo):
+    """(main checkout, default branch, base ref) of the repository holding `repo`; exit 2 when none."""
+    path = Path(repo).expanduser()
+    if not path.is_dir() or git(path, "rev-parse", "--git-dir", check=False).returncode != 0:
+        raise HarnessError(f"{repo}: not a git repository", 2)
+    blocks = worktree_blocks(path)
+    main = Path(blocks[0]["worktree"])
+    default = kickoff_common().setting(kickoff_common().repo_profile(main), "default_branch")
+    if not default:
+        head = git(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
+        default = head.stdout.decode().strip().split("/", 1)[-1] if head.returncode == 0 else "main"
+    base = next((ref for ref in (f"origin/{default}", default)
+                 if git(main, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).returncode == 0), None)
+    return main, blocks, default, base
+
+
+def worktree_rows(repo, containers, now=None):
+    """(main checkout, base ref, removable rows, skipped {path: reason}).
+
+    A row is a linked worktree on a branch other than the default one, whose branch tip came into
+    the default branch through a merge (an ancestor of it, off its first-parent line: a fresh
+    branch with no commit of its own is not merged), and whose tree is clean (no change, no
+    untracked file)."""
+    main, blocks, default, base = worktree_repo(repo)
+    now = now or datetime.datetime.now(datetime.timezone.utc).timestamp()
+    common = kickoff_common()
+    first_parent = set(git_out(main, "rev-list", "--first-parent", base).split()) if base else set()
+    rows, skipped = [], {}
+    for block in blocks[1:]:
+        path = block.get("worktree", "")
+        branch = block.get("branch", "").removeprefix("refs/heads/")
+        reason = None
+        if not branch:
+            reason = "no branch (detached)"
+        elif "locked" in block or "prunable" in block or not Path(path).is_dir():
+            reason = "locked or missing"
+        elif branch == default:
+            reason = "on the default branch"
+        elif base is None:
+            reason = f"no {default} branch to compare with"
+        else:
+            tip = git_out(main, "rev-parse", f"refs/heads/{branch}")
+            merged = git(main, "merge-base", "--is-ancestor", tip, base, check=False).returncode == 0
+            if not merged or tip in first_parent:
+                reason = f"branch not merged into {base}"
+            elif git_out(path, "status", "--porcelain"):
+                reason = "the tree is not clean"
+        if reason:
+            skipped[path] = reason
+            continue
+        stamp = int(git_out(main, "log", "-1", "--format=%ct", f"refs/heads/{branch}"))
+        runs = [common.run_folder(path, p) for p in common.run_profiles(path)]
+        rows.append({
+            "path": path,
+            "branch": branch,
+            "size": tree_size(path),
+            "age": max(0, int((now - stamp) // 86400)),
+            "runs": sorted({str(r) for r in runs if Path(r).is_dir()}),
+            "containers": [cid for cid, folder in containers if inside(folder, path)],
+        })
+    return main, base, rows, skipped
+
+
+def remove_worktree(main, row):
+    if git_out(row["path"], "status", "--porcelain"):
+        raise HarnessError(f"{row['path']}: the tree changed since it was listed; left as it is")
+    if row["containers"]:
+        proc = subprocess.run([shutil.which("docker") or "docker", "rm", "-f", *row["containers"]],
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            warn(f"{row['path']}: docker rm exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+    for folder in row["runs"]:
+        shutil.rmtree(folder, ignore_errors=True)
+    git(main, "worktree", "remove", row["path"])
+
+
+def cmd_worktrees(args):
+    repos = args.repo or [os.getcwd()]
+    for repo in repos:  # every path is a repository before anything is printed
+        worktree_repo(repo)
+    containers = qa_containers()
+    only = os.path.realpath(args.worktree) if args.worktree else None
+    listed = []
+    for repo in repos:
+        main, base, rows, skipped = worktree_rows(repo, containers)
+        if only:
+            rows = [r for r in rows if os.path.realpath(r["path"]) == only]
+        info(f"repo {main} (merged into {base or 'no default branch'}):")
+        if not rows:
+            info("  nothing to remove: no worktree whose branch is merged and whose tree is clean")
+        for row in rows:
+            listed.append((main, row))
+            info(f"  {len(listed)}. {row['path']}  {row['branch']}  {human_size(row['size'])}  {row['age']}d"
+                 f"  run folders: {len(row['runs'])}  QA containers: {len(row['containers'])}")
+        for path, reason in skipped.items():
+            if only and os.path.realpath(path) == only:
+                info(f"  {path} stays: {reason}")
+        if only and not rows and not any(os.path.realpath(p) == only for p in skipped):
+            info(f"  {args.worktree} is not a linked worktree of this repository")
+    if not listed:
+        return 1
+    if not args.remove:
+        return 0
+    sys.stdout.write(f"Remove these {len(listed)} worktree(s) with their run folders and QA containers? [y/N] ")
+    sys.stdout.flush()
+    answer = sys.stdin.readline().strip().lower()
+    print()
+    if answer not in ("y", "yes"):
+        info("nothing removed")
+        return 0
+    failed = 0
+    for main, row in listed:
+        try:
+            remove_worktree(main, row)
+            info(f"removed {row['path']}")
+        except HarnessError as exc:
+            failed += 1
+            print(f"harness: {exc}", file=sys.stderr)
+    if failed:
+        raise HarnessError(f"{failed} worktree(s) not removed")
+    return 0
+
+
 def cmd_release(args):
     core = Path(args.core or default_core()).resolve()
     branch = args.branch
@@ -2239,6 +2429,13 @@ def build_parser():
     p.add_argument("--until", help="with on: an ISO time (2026-12-01T08:00, the machine's clock unless it has Z "
                                    "or an offset) or +<hours>h; exit 2 when bad or past")
     p.set_defaults(func=cmd_away)
+
+    p = sub.add_parser("worktrees", help="list the merged, clean worktrees of a repository; --remove them after a yes")
+    p.add_argument("--repo", action="append", help="a repository or one of its worktrees (repeatable; default: here)")
+    p.add_argument("--worktree", help="only this worktree's row")
+    p.add_argument("--remove", action="store_true",
+                   help="after a yes on the input, remove the listed worktrees with their run folders and QA containers")
+    p.set_defaults(func=cmd_worktrees)
     return parser
 
 
