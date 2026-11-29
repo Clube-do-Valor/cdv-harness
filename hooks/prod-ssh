@@ -4,8 +4,10 @@
 Blocks (exit 2) a shell command that runs `ssh` to a host listed in the profile's `prod_hosts`,
 unless the command is a call of `.claude/harness/bin/prod-read` or `.claude/harness/bin/prod-write`.
 With no `prod_hosts`, it allows everything. The body of a heredoc written to a file
-(`cat > notes.md <<EOF`) is text and is not read; the body of one fed to a shell, to `ssh` or to a
-pipe is read as commands.
+(`cat > notes.md <<EOF`) is text and is not read when its delimiter is quoted (`'EOF'`, `"EOF"`,
+`\EOF`); with an unquoted delimiter only the `$(...)` and backtick spans of the body are read, since
+bash runs them. The body of a heredoc fed to a shell, to `ssh`, to a pipe or to a process
+substitution (`cat > >(bash) <<EOF`) is read as commands.
 """
 
 import sys

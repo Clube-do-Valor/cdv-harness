@@ -156,7 +156,9 @@ def segments(command):
 
 
 # A heredoc operator (`<<EOF`, `<<-EOF`, `<< 'EOF'`, `<<"EOF"`, `<<\EOF`), never a here-string `<<<`.
-HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z0-9_.-]+))")
+# Groups: 1 the `-`, 2 a single-quoted delimiter, 3 a double-quoted one, 4 a backslash before a bare
+# one (`\EOF`, which quotes it), 5 a bare one. A quoted delimiter means bash expands nothing in the body.
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\)?([A-Za-z0-9_.-]+))")
 # The operators that end a simple command on one line; `>&` and `&>` are redirections, not `&`.
 LINE_SPLIT_RE = re.compile(r"\|\||&&|\|&?|;|(?<![<>])&(?!>)")
 FILE_WRITERS = ("cat", "tee")
@@ -187,9 +189,11 @@ def _writes_to_file(line, start):
             return False
         name, rest = words[0].rsplit("/", 1)[-1], words[1:]
         if name == "tee":
-            return any(not w.startswith("-") for w in rest)
+            files = [w for w in rest if not w.startswith("-")]
+            return bool(files) and all(_is_plain_file(w) for w in files)
         if name != "cat":
             return False
+        targets = []
         for index, word in enumerate(rest):
             target = None
             if re.match(r"^\d?>>?$", word):
@@ -197,15 +201,52 @@ def _writes_to_file(line, start):
             elif re.match(r"^\d?>>?[^>&]", word):
                 target = re.sub(r"^\d?>>?", "", word)
             if target and not target.startswith("&") and target not in ("/dev/stdout", "/dev/stderr"):
-                return True
-        return False
+                targets.append(target)
+        # Every target must be a file: a process substitution (`cat > >(bash)`) is a shell.
+        return bool(targets) and all(_is_plain_file(t) for t in targets)
     return False
+
+
+def _is_plain_file(word):
+    """A redirection or `tee` target that names a file, not a process substitution (`>(bash)`,
+    `(bash)`) or a word built by a command (`$(...)`, a backtick)."""
+    return not word.startswith(("(", ">(", "<(")) and "$(" not in word and "`" not in word
+
+
+def _substitutions(body):
+    """The `$(...)` and backtick spans of an unquoted heredoc body: bash runs them when it expands
+    the body. A span that never closes runs to the end of the body, so it is still read."""
+    spans, i, n = [], 0, len(body)
+    while i < n:
+        char = body[i]
+        if char == "\\":
+            i += 2
+        elif body.startswith("$(", i):
+            depth, j = 0, i + 1
+            while j < n:
+                depth += (body[j] == "(") - (body[j] == ")")
+                j += 1
+                if depth == 0:
+                    break
+            spans.append(body[i:j])
+            i = j
+        elif char == "`":
+            end = body.find("`", i + 1)
+            end = n if end < 0 else end + 1
+            spans.append(body[i:end])
+            i = end
+        else:
+            i += 1
+    return spans
 
 
 def drop_file_heredocs(command):
     """The command without the bodies of the heredocs written to a file (`cat > notes.md <<EOF`):
     such a body is text, never run. The body of a heredoc fed to anything else (`bash <<EOF`,
-    `ssh host <<EOF`, a pipe) stays, so its lines are still read as commands."""
+    `ssh host <<EOF`, a pipe, a process substitution) stays, so its lines are still read as commands.
+    An unquoted delimiter lets bash expand the body, so a body written to a file keeps its `$(...)`
+    and backtick spans, which run; with a quoted delimiter (`'EOF'`, `"EOF"`, `\\EOF`) nothing is
+    expanded and the whole body goes."""
     lines = command.split("\n")
     out, index = [], 0
     while index < len(lines):
@@ -214,17 +255,22 @@ def drop_file_heredocs(command):
         index += 1
         for match in HEREDOC_RE.finditer(line):
             strip_tabs = match.group(1) == "-"
-            delimiter = next(g for g in match.groups()[1:] if g is not None)
+            quoted = match.group(2) is not None or match.group(3) is not None or match.group(4) is not None
+            delimiter = next(g for g in (match.group(2), match.group(3), match.group(5)) if g is not None)
             drop = _writes_to_file(line, match.start())
+            body_lines = []
             while index < len(lines):
                 body = lines[index]
                 index += 1
                 if (body.lstrip("\t") if strip_tabs else body) == delimiter:
                     if not drop:
-                        out.append(body)
+                        body_lines.append(body)
                     break
-                if not drop:
-                    out.append(body)
+                body_lines.append(body)
+            if not drop:
+                out += body_lines
+            elif not quoted:
+                out += _substitutions("\n".join(body_lines))
     return "\n".join(out)
 
 

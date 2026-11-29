@@ -193,10 +193,28 @@ class ProdSshTest(HookCase):
             f"mkdir -p docs && cat >> docs/notes.md <<\"EOF\"\n{body}EOF\necho done",
             f"tee notes.md <<-EOF\n\t{body}\tEOF",
         )
+        # A quoted delimiter expands nothing: the body is text even when it spells a substitution.
+        substitution = f"now: $(ssh root@{PROD_HOST} uptime) and `ssh root@{PROD_HOST} uptime`\n"
+        to_file += (
+            f"cat > notes.md <<'EOF'\n{substitution}EOF",
+            f"cat > notes.md <<\"EOF\"\n{substitution}EOF",
+            f"cat > notes.md <<\\EOF\n{substitution}EOF",
+            f"cat > notes.md <<EOF\ntoday is $(date) and `whoami`\nEOF",
+        )
         for command in to_file:
             with self.subTest(allowed=command.splitlines()[0]):
                 self.assertAllows(self.hook("prod-ssh", self.bash(command)))
         fed = (
+            # An unquoted delimiter: bash runs the `$(...)` and backtick spans of the body, whatever the target.
+            f"cat > notes.md <<EOF\nnow: $(ssh root@{PROD_HOST} uptime)\nEOF",
+            f"cat > notes.md <<EOF\nnow: `ssh root@{PROD_HOST} uptime`\nEOF",
+            f"cat > notes.md <<-EOF\n\tnow: $(echo a; ssh root@{PROD_HOST} uptime)\n\tEOF",
+            f"tee notes.md <<EOF\nnow: $(ssh root@{PROD_HOST} uptime)\nEOF",
+            # A process substitution as the target is a shell, not a file.
+            f"cat > >(bash) <<'EOF'\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat >>(bash) <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"tee >(sh) <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat > notes.md > >(bash) <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
             f"bash <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
             f"ssh {PROD_HOST} <<EOF\nuptime\nEOF",
             f"sh <<'EOF'\nssh root@{PROD_HOST} uptime\nEOF",
