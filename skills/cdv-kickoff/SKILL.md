@@ -219,7 +219,7 @@ Rules of the run:
 - When the `ticket` stage ends, `card_contract.py check <card>` (in `cdv-notion-ticket/scripts/`) has exited `0`, or its findings are in the run's final report.
 - When the approved plan lists a one-way door in its `Landing` table, switch the run profile to `builder_role: builder_risk` (and validate it again) before you dispatch the builder.
 - After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. Record both with `run_status.py start verify` and `run_status.py start review`: the two run at the same time, and `run_status.py start fix` exits `3` until both are done. `fix` is skipped only when both reviews are. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
-- While the developer is away, stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says.
+- While the developer is away (`harness away`), stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says: the question waits for the list they get when back, and the only merge or deploy that runs is the one `after_pr` holds from the developer's own sentence.
 - The only external records a run creates unattended are its own test records (`unattended: own-test-records`), named with `profile.qa_test_marker` and deleted at the end.
 - A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child from its handoff file (or its last commit), the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: three children of one stage have died, so the stage itself is in question, a decision that is the developer's: put it to the developer through the question dialog with the three handoff files.
 - Each optional step of the run profile runs from its recipe in `references/optional/<step>.md` of this skill, at the point the recipe names: [slack-draft](references/optional/slack-draft.md), [mock-before-after](references/optional/mock-before-after.md), [blind-judges](references/optional/blind-judges.md), [validation-page](references/optional/validation-page.md).
@@ -237,9 +237,11 @@ Handoffs, restarts and stops (the standing orders of the work folder say the sam
 - A run stops only at the stops of its run profile, for a decision that is the developer's (through the question dialog), and at its end. A handoff, a restart, a worktree to cut or a child that failed is never a stop: when a mechanical step fails, take its fallback, note it in the work folder and go on.
 - When `profile.worktree_tool` moves the run into a new thread (working in the run's fresh worktree), this thread's last message says that it is finished, names the thread that now runs the work as the orchestrator, and says that nothing will come back to it; from then on it relays nothing, no question and no status. With `profile.worktree_tool` `none`, the run's worktree is cut from this thread and the run stays here.
 
-The run ends at the pull request: its description carries the review result, the QA steps with
-their screenshots, what stayed open after verification and the pipeline status. Merge, deploy and
-production steps belong to `cdv-rollout`, after the developer says the pull request merged.
+With `after_pr: stop` the run ends at the open pull request: its description carries the review
+result, the QA steps with their screenshots, what stayed open after verification and the pipeline
+status. Merge, deploy and production steps then belong to `cdv-rollout`, after the developer says
+the pull request merged.
+The run goes past the pull request only on `merge-when-green` or `merge-and-deploy`, values recorded from the developer's own sentence and never on a plan a judge approved, which is always `stop`: then `cdv-rollout` runs `after_pr.py run` (wait for the pipeline, merge, and for a deploy the tag and the production steps).
 
 ## The final report
 

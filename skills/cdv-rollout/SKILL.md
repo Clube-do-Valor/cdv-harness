@@ -7,9 +7,10 @@ description: >
   backfills, flags, a worker restart, a data fix) and take the developer through them one per
   question, each read through cdv-prod and each write through its protocol. Triggers on "mergeou",
   "merged", "foi pro ar", "deployed", "subiu em produção", "o que falta em produção?", "rollout
-  dessa feature". Do NOT use to merge, tag or deploy (the developer does that, or says so
-  explicitly), before the pull request exists (cdv-finalize), or for an investigation in
-  production (cdv-debug with cdv-prod).
+  dessa feature". Also runs a kickoff run's after-PR answer (after_pr.py: wait for the pipeline,
+  merge, tag) and offers the cleanup of the run's worktree. Do NOT use to merge, tag or deploy
+  without the developer's word (a sentence in the run profile counts), before the pull request
+  exists (cdv-finalize), or for an investigation in production (cdv-debug with cdv-prod).
 metadata:
   version: 0.1.0
   owner: augusto-henriques
@@ -32,6 +33,23 @@ steps the deploy does not run by itself are done one at a time, each one asked.
 Below, `profile.<key>` is a value from the profile. A key that is missing or `none` means the
 repository does not have that thing: skip the step that needs it.
 
+## The run's after-PR answer
+
+A kickoff run records what happens after its pull request in the run profile: `after_pr`, set
+from the developer's own sentence (`after_pr_sentence`). With `stop`, a missing key or a plan a
+judge approved (`approved_by: judge`), nothing here runs: the merge waits for the developer's word.
+
+- When the pull request is open and the run profile says `merge-when-green` or `merge-and-deploy`, run `after_pr.py run` (`.claude/skills/cdv-rollout/scripts/after_pr.py run --pr <N> --branch <branch> --run <run profile>`) and follow its last line.
+- The script does the steps in this order and stops at the first that fails: it waits for the
+  pipeline, merges through `bb pr merge` (or `gh pr merge`), and with `merge-and-deploy` pushes
+  the version tag that `profile.rollout_tag_pattern` and `profile.rollout_tag_bump` give
+  (`after_pr.py next-tag` prints it without pushing).
+- Its last line starts with `next:`: `next: stop` ends the run there; `next: stop at the merge` says why no tag went out (with no `profile.rollout_tag_pattern` the run stops at the merge), and you tell the developer so; `next: the production steps of cdv-rollout` means the merge is the event of Step 1, then the production steps of Step 2.
+- Exit `3`: the pipeline has not ended. Wait for it (`profile.wait_tool`, or in the background)
+  and run the script again. Exit `1`: the pipeline is red or the merge or the tag was refused, and
+  nothing after that step ran; a red pipeline is fixed in the same pull request (`cdv-finalize`)
+  before the script runs again.
+
 ## Step 1 - The event moves the card
 
 When the developer says the pull request merged or deployed, call the closing moment of `cdv-notion-ticket`: `## Fechamento` with 1 to 3 items and the status of that event.
@@ -40,7 +58,8 @@ When the developer says the pull request merged or deployed, call the closing mo
   `none` there is no card. While the card lists a pull request of another repository that has
   not reached the same event, `cdv-notion-ticket` leaves the status and says which one it waits for.
 - Only the developer's word starts a move: never infer a merge or a deploy from the branch, and
-  never merge, tag or deploy yourself unless the developer says so for that action.
+  never merge, tag or deploy yourself unless the developer says so for that action (the run
+  profile's `after_pr` with the developer's sentence is that word, for its own steps).
 - After a deploy, confirm it landed before Step 2: `.claude/harness/bin/prod-read
   --migrate-status` through `cdv-prod` shows the branch's migrations as run.
 
@@ -63,3 +82,10 @@ scheduled jobs that need a first run, data fixes). Then list the production step
 One line per step: done, done by the developer, waiting (until when), or skipped (why), and the
 card's status after the last move. A step left waiting is the first thing the next session asks
 about.
+
+## Step 4 - The run's worktree
+
+- After the merge, offer the cleanup of the run's own worktree: `harness worktrees --repo <main checkout> --worktree <the run's worktree>` lists it when its branch is merged into the default branch and its tree is clean, with its size, its age, its run folders and its QA containers.
+- On the developer's yes, run the same command with `--remove` from the main checkout, as the last step of the run, giving that yes on its input (`printf 'yes\n' | harness worktrees ... --remove`): it removes the worktree with its run folder and its QA containers, and the branch stays.
+- A worktree the command does not list (a dirty tree, a branch not merged) stays; say why.
+- While the developer is away the offer waits: it goes into the list they get when they are back.

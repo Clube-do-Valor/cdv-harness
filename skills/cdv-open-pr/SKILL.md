@@ -23,7 +23,7 @@ Below, `profile.<key>` is a value from the profile. A key that is missing or `no
 - **The PR is authored by the person.** The client authenticates with the developer's own credential, so the PR, its notifications and the "author cannot approve" rule stay with whoever wrote the code. A bot or repository credential authors the PR as a bot — not for interactive sessions.
 - **The description lives in the PR.** Once the PR carries it, the local `<slug>-pr.md` is deleted; `<profile.pr_cli> pr view <N>` reads it back. Never paste a token, never print a credentials file.
 - **A missing credential never blocks.** The push happens anyway, and the PR still gets opened — through the credential created on the spot or through the fallback.
-- **Never merge, approve or decline.** Those stay with the reviewers.
+- **Never merge, approve or decline from this skill.** Approving and declining stay with the reviewers; the merge a run's `after_pr` answer asks for is `cdv-rollout`'s (`bb pr merge` or `gh pr merge`), on the developer's word.
 
 ## Setup (once per developer)
 
@@ -71,6 +71,7 @@ When `git diff --name-only origin/<profile.default_branch>...HEAD` has `{app_dir
 - **Title:** Conventional Commits, English, the intent of the whole branch (usually the main commit's subject), with ` (<KEY>)` at the end when there is a ticket — `fix(auth): reject expired invitation tokens (<KEY>)`.
 - **Body:** `<slug>-pr.md` from finalize (lint already passed) with the Ticket section appended. Mentions go in the host's markup (`bb mention <name>` on Bitbucket), only when the user asked for them.
 - Create the PR with the title and the body file against `profile.default_branch`, not draft, with the repository's default reviewers minus the author where the host has them and `close_source_branch` (the commands are in the VCS reference). The Claude Code footer goes in once.
+- When `profile.pr_reviewers` is `none`, the PR gets no reviewers: pass `--no-reviewers` on Bitbucket, and on GitHub no `--reviewer` (a CODEOWNERS request stays a repository setting). Missing or `default` keeps the default reviewers.
 - Then call the pull request open moment of `cdv-notion-ticket` on the card: the PR on its `**PRs:**` line, the pull request property when it is empty, the first sentence of the TL;DR as the summary, and the pull request open status. Run it before `rm <slug>-pr.md`, so the TL;DR can still be read from the file.
 - `rm <slug>-pr.md` and report one line: `PR #<N> aberto: <url> · ticket <KEY> · revisores <names>`.
 

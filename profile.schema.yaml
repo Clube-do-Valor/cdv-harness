@@ -69,6 +69,20 @@ variables:
     type: string
     required: true
     description: Command that opens and updates pull requests (`gh`, or the path of the bundled Bitbucket client).
+  pr_reviewers:
+    type: enum
+    values: [default, none]
+    required: false
+    description: Reviewers of a new pull request; default `default` - the repository's default reviewers minus the author; `none` opens it with no reviewer (`bb pr create --no-reviewers`, no `gh pr create --reviewer`).
+  rollout_tag_pattern:
+    type: string
+    required: false
+    description: Shape of the version tag `cdv-rollout` pushes after a merge-and-deploy merge, with `X.Y.Z` for the numbers (`vX.Y.Z`, `X.Y.Z`); default `none` - the run stops at the merge and says so, and the tag is the developer's.
+  rollout_tag_bump:
+    type: enum
+    values: [conventional, patch, minor, major]
+    required: false
+    description: How the next tag's number grows from the last tag of `rollout_tag_pattern`; default `conventional` - a breaking change (`!` or `BREAKING CHANGE`) bumps the major, a `feat` the minor, anything else the patch.
   pr_review_dir_prefix:
     type: string
     required: false

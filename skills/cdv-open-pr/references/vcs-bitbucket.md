@@ -16,7 +16,8 @@ Read when `profile.vcs_host` is `bitbucket`. `profile.pr_cli` is the bundled cli
 |---|---|
 | credential check | `bb auth status` (exit 0 = valid) |
 | open PR of a branch (Step 2) | `bb pr for-branch <branch>` (prints it; exit 1 = none) |
-| create (Step 5) | `bb pr create --title "<title>" --body-file <slug>-pr.md` — adds the repository's default reviewers minus the author, `close_source_branch`, and the Claude Code footer once; not draft unless `--draft` |
+| create (Step 5) | `bb pr create --title "<title>" --body-file <slug>-pr.md` — adds the repository's default reviewers minus the author, `close_source_branch`, and the Claude Code footer once; not draft unless `--draft`; with `profile.pr_reviewers` `none` add `--no-reviewers` (the client also reads the key and sends no reviewer) |
+| merge (`cdv-rollout`, on the `after_pr` answer) | `bb pr merge <N> [--strategy merge_commit\|squash\|fast_forward]` — prints the merge commit; exit 1 when the PR is not mergeable (not open, conflicts, a merge check failing) |
 | update the description (Step 6) | `bb pr edit <N> --body-file <slug>-pr.md` |
 | read a PR back | `bb pr view <N>` |
 | list PRs | `bb pr list [--state OPEN\|MERGED\|DECLINED]` |

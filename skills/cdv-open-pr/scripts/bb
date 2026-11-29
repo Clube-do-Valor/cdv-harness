@@ -19,13 +19,18 @@ Default destination branch of `pr create`: `default_branch` in .claude/harness/p
   bb pr edit N [--title T] [--body-file F]
   bb pr view N                                 header + description, to read a PR back
   bb pr list [--state OPEN|MERGED|DECLINED]
+  bb pr merge N [--strategy merge_commit|squash|fast_forward]
+                                               prints the merge commit; exit 1 when the PR is not mergeable
   bb pr comment N (--body TEXT | --body-file F)
   bb mention NAME                              the @{account_id} markup that mentions NAME in a description
   bb pipelines [--branch BRANCH]
   bb pipelines --steps N                       steps of build N: STATE<tab>RESULT<tab>name per line
 
 `create` sends close_source_branch and the repository's default reviewers minus yourself (the API
-does not apply them, nor the description template). Descriptions get the Claude Code footer once.
+does not apply them, nor the description template); with `--no-reviewers`, or `pr_reviewers: none`
+in the profile, it sends none. Descriptions get the Claude Code footer once. `merge` is the
+developer's own merge (the after-PR answer of a run), never a reviewer's approval.
+$BITBUCKET_API_URL replaces the API's base URL (tests point it at a local stub).
 """
 import argparse
 import base64
@@ -41,7 +46,8 @@ import urllib.parse
 import urllib.request
 
 API_HOST = 'api.bitbucket.org'
-API = f'https://{API_HOST}/2.0'
+API = (os.environ.get('BITBUCKET_API_URL') or f'https://{API_HOST}/2.0').rstrip('/')
+MERGE_STRATEGIES = ['merge_commit', 'squash', 'fast_forward']
 CREDENTIALS = os.path.expanduser('~/.config/bitbucket/credentials')
 FOOTER = '🤖 Generated with [Claude Code](https://claude.com/claude-code)'
 TOKEN_PATTERN = re.compile(r'\b(ATATT[A-Za-z0-9_=-]{20,}|ATCT[A-Za-z0-9_=-]{20,})')
@@ -119,7 +125,9 @@ def repo() -> str:
     return match.group(1)
 
 
-def call(method: str, path: str, body: dict | None = None, header: str | None = None) -> dict:
+def call(method: str, path: str, body: dict | None = None, header: str | None = None,
+         refused: str | None = None) -> dict:
+    """The API's JSON answer; an HTTP error exits 1 (prefixed by `refused` when given)."""
     url = path if path.startswith('http') else (f'{API}{path}' if path.startswith('/user') else f'{API}/repositories/{repo()}{path}')
     request = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), method=method, headers={
         'Authorization': header or auth_header(), 'Accept': 'application/json', 'Content-Type': 'application/json'})
@@ -130,7 +138,31 @@ def call(method: str, path: str, body: dict | None = None, header: str | None = 
     except urllib.error.HTTPError as error:
         detail = error.read().decode(errors='replace')[:500]
         hint = ' (token missing a scope, or expired?)' if error.code in (401, 403) else ''
+        if refused and error.code not in (401, 403):
+            try:
+                detail = json.loads(detail).get('error', {}).get('message') or detail
+            except (ValueError, AttributeError):
+                pass
+            sys.exit(f'{refused}: {detail} ({error.code})')
         sys.exit(f'{method} {path.split("?")[0]} -> {error.code}{hint}: {detail}')
+
+
+def merge(number: int, strategy: str | None) -> str:
+    """Merge PR `number` and return its merge commit; exit 1 when the PR is not mergeable."""
+    current = call('GET', f'/pullrequests/{number}')
+    if current.get('state') != 'OPEN':
+        sys.exit(f"#{number} is not mergeable: it is {current.get('state', 'in an unknown state')}")
+    payload = {'type': 'pullrequest', 'close_source_branch': True}
+    if strategy:
+        payload['merge_strategy'] = strategy
+    merged = call('POST', f'/pullrequests/{number}/merge', payload, refused=f'#{number} is not mergeable')
+    commit = (merged.get('merge_commit') or {}).get('hash')
+    if not commit:  # a merge the host finishes later answers without its commit: read the PR back
+        merged = call('GET', f'/pullrequests/{number}')
+        commit = (merged.get('merge_commit') or {}).get('hash')
+    if merged.get('state') != 'MERGED' or not commit:
+        sys.exit(f"#{number} is not merged yet ({merged.get('state', '?')}): read it back with `bb pr view {number}`")
+    return commit
 
 
 def body_from(path: str | None) -> str | None:
@@ -220,6 +252,7 @@ def main() -> None:
     p = pr.add_parser('edit'); p.add_argument('id', type=int); p.add_argument('--title'); p.add_argument('--body-file')
     p = pr.add_parser('view'); p.add_argument('id', type=int)
     p = pr.add_parser('list'); p.add_argument('--state', default='OPEN')
+    p = pr.add_parser('merge'); p.add_argument('id', type=int); p.add_argument('--strategy', choices=MERGE_STRATEGIES)
     p = pr.add_parser('comment'); p.add_argument('id', type=int)
     group = p.add_mutually_exclusive_group(required=True); group.add_argument('--body'); group.add_argument('--body-file')
     args = parser.parse_args()
@@ -262,7 +295,7 @@ def main() -> None:
             'destination': {'branch': {'name': args.dest}},
             'close_source_branch': True,
             'draft': args.draft,
-            'reviewers': [] if args.no_reviewers else default_reviewers(),
+            'reviewers': [] if args.no_reviewers or profile_value('pr_reviewers') == 'none' else default_reviewers(),
         }
         if args.body_file:
             payload['description'] = body_from(args.body_file)
@@ -277,6 +310,8 @@ def main() -> None:
         print(line(item))
         print('reviewers:', ', '.join(r['display_name'] for r in item.get('reviewers', [])) or '-')
         print(f"\n{item.get('description', '')}")
+    elif args.action == 'merge':
+        print(merge(args.id, args.strategy))
     elif args.action == 'list':
         for item in call('GET', f'/pullrequests?state={args.state}&pagelen=20').get('values', []):
             print(line(item))
