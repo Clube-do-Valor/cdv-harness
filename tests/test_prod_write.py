@@ -307,6 +307,79 @@ class ProdWriteTest(ProdWriteCase):
                 self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
                 self.assertEqual(len(self.ssh_calls()), len(OUTSIDE))
 
+        # A broadcast leaves the system like a queued job does.
+        calls_before = len(self.ssh_calls())
+        for line in ("broadcast(new App\\Events\\InvoicePaid(42));",
+                     "Broadcast::event(new App\\Events\\InvoicePaid(42));",
+                     "$event->broadcast(new App\\Events\\InvoicePaid(42));"):
+            with self.subTest(broadcast=line):
+                snippet = self.folder / "broadcast.php"
+                snippet.write_text(line + "\n" + SNIPPET)
+                proc = self.write("--dry-run", snippet)
+                self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+                self.assertIn("queue dispatch", proc.stderr)
+
+        # An Eloquent write fires the model's events and observers (mail, jobs, notifications):
+        # refused, whatever the call - an instance write, a static create, a delete.
+        for line in ("App\\Models\\Invoice::find(42)->update(['status' => 'paid']);",
+                     "$invoice->save();",
+                     "App\\Models\\Payment::create(['invoice_id' => 42]);",
+                     "$invoice->delete();",
+                     "App\\Models\\Invoice::where('id', 42)->update(['status' => 'paid']);",
+                     "$rows = DB::table('invoices')->where('id', 42)->update(['status' => Payment::create([])]);"):
+            with self.subTest(model_write=line):
+                snippet = self.folder / "model.php"
+                snippet.write_text(line + "\n" + SNIPPET)
+                proc = self.write("--dry-run", snippet)
+                self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+                self.assertIn("Eloquent", proc.stderr)
+                self.assertFalse(self.approval(snippet).exists())
+        # ... unless it is a query-builder statement, quiet, under `withoutEvents`, or has its own dry mode:
+        # not refused (it reaches the host; the stub app has no `$invoice`, so the run itself may fail).
+        for line in ("$n = DB::table('invoices')->where('id', 42)->update(['status' => 'paid']);",
+                     "$invoice->saveQuietly();",
+                     "$invoice->updateQuietly(['status' => 'paid']);",
+                     "App\\Models\\Invoice::withoutEvents(function () use ($invoice) { $invoice->update(['status' => 'paid']); });",
+                     "if (! $prod_write_dry_run) { $invoice->update(['status' => 'paid']); }"):
+            with self.subTest(allowed=line):
+                snippet = self.folder / "quiet-model.php"
+                snippet.write_text(line + "\n" + SNIPPET)
+                self.assertNotEqual(self.write("--dry-run", snippet).returncode, 3)
+        self.assertEqual(len(self.ssh_calls()), calls_before + 5)
+
+        # The transaction covers the default connection only: another one is refused, as a name
+        # the script can see (`DB::connection(`, `Model::on(`, `setConnection(`).
+        calls_before = len(self.ssh_calls())
+        for line in ("DB::connection('warehouse')->table('t')->where('id', 1)->update(['a' => 1]);",
+                     "App\\Models\\Invoice::on('warehouse')->where('id', 1)->get();",
+                     "$invoice->setConnection('warehouse');"):
+            with self.subTest(connection=line):
+                snippet = self.folder / "connection.php"
+                snippet.write_text(line + "\n" + SNIPPET)
+                proc = self.write("--dry-run", snippet)
+                self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+                self.assertIn("connection", proc.stderr)
+        self.assertEqual(len(self.ssh_calls()), calls_before)
+
+        # `$prod_write_dry_run` counts only when the code reads it: not in a comment, not in a string,
+        # and never assigned.
+        for text in ("// no $prod_write_dry_run needed\n" + OUTSIDE["HTTP"],
+                     "/* $prod_write_dry_run */ " + OUTSIDE["HTTP"],
+                     "# $prod_write_dry_run\n" + OUTSIDE["queue dispatch"],
+                     "$note = 'reads $prod_write_dry_run';\n" + OUTSIDE["mail"]):
+            with self.subTest(flag_not_read=text):
+                snippet = self.folder / "comment.php"
+                snippet.write_text(text + "\n" + SNIPPET)
+                proc = self.write("--dry-run", snippet)
+                self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+                self.assertIn("outside the database", proc.stderr)
+        snippet = self.folder / "assigned.php"
+        snippet.write_text("$prod_write_dry_run = false;\n" + OUTSIDE["HTTP"] + "\n" + SNIPPET)
+        proc = self.write("--dry-run", snippet)
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        self.assertIn("assigns", proc.stderr)
+        self.assertEqual(len(self.ssh_calls()), calls_before)
+
     def test_an_approval_allows_exactly_one_apply(self):
         self.ok("--dry-run", self.snippet)
         self.ok("--apply", self.snippet)
@@ -389,6 +462,11 @@ class ProdWriteSkillTest(unittest.TestCase):
         # The result recorded on the card.
         self.assertSentence(r"Record the write as one comment on the card", r"`cdv-notion-ticket`",
                             r"numbers", r"committed or rolled back")
+        # How to write a snippet whose dry run sends nothing out: the query builder, no model events,
+        # the default connection, and a dry mode that reads the variable.
+        self.assertSentence(r"Eloquent", r"events", r"refuses", r"saveQuietly", r"withoutEvents")
+        self.assertSentence(r"never write through another connection", r"default connection")
+        self.assertSentence(r"reads `\$prod_write_dry_run`", r"comment or a string does not count")
         # The old instruction that the developer runs the snippet by hand is gone.
         self.assertNotRegex(text, r"`prod-read` cannot write")
 

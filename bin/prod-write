@@ -34,11 +34,17 @@ failed -> `DB::rollBack()`. The dry run's numbers and this run's are both printe
 Refused (exit 3) before anything runs - the rules, checked on the snippet's text:
 - while the away flag (`harness away`) is on, or cannot be read: nothing runs, dry run included;
 - effects outside the database that a rollback does not undo - HTTP, queue dispatch (jobs, events,
-  console commands), mail, notification, files, cache or another store (see OUTSIDE_EFFECTS) -
-  unless the snippet has a dry mode of its own: it reads `$prod_write_dry_run` and skips the outside
-  call while it is true;
+  broadcasts, console commands), mail, notification, files, cache or another store (see
+  OUTSIDE_EFFECTS) - unless the snippet has a dry mode of its own: its code (not a comment or a
+  string) reads `$prod_write_dry_run` and skips the outside call while it is true;
+- an Eloquent model write (`->update(`, `->save(`, `::create(`, `->delete(`...), whose events and
+  observers send mail, notifications and jobs that a rollback does not undo, unless the writes are
+  `DB::table(...)` query-builder statements, `saveQuietly`/`updateQuietly`/`deleteQuietly`, inside
+  `Model::withoutEvents(...)`, or the snippet has a dry mode of its own (see MODEL_WRITE);
 - what a dry run cannot roll back at all: transaction control, a schema change (it commits by
-  itself), `exit` or `die` (see NOT_ROLLED_BACK);
+  itself), `exit` or `die`, another database connection (`DB::connection(`, `Model::on(`: the
+  transaction covers the default connection only), an assignment to `$prod_write_dry_run`
+  (see NOT_ROLLED_BACK);
 - `--apply` with no approval for this exact snippet, or with an approval already used.
 
 Exit 0 done (dry run recorded, or apply committed with the dry run's numbers), 2 a profile key or
@@ -97,8 +103,9 @@ OUTSIDE_EFFECTS = [
     ("HTTP", re.compile(
         r"\bHttp::|GuzzleHttp\\|" + _FN + r"(?:curl_[a-z_]+|fsockopen|stream_socket_client)\s*\(|['\"]https?://")),
     ("queue dispatch", re.compile(
-        r"\b(?:Queue|Bus|Event)::|::dispatch\w*\s*\(|->dispatch\w*\s*\(|\bArtisan::(?:call|queue)\s*\(|"
-        + _FN + r"(?:dispatch(?:_sync|_now)?|event)\s*\(")),
+        r"\b(?:Queue|Bus|Event|Broadcast)::|::dispatch\w*\s*\(|->dispatch\w*\s*\(|->broadcast\w*\s*\(|"
+        r"\bArtisan::(?:call|queue)\s*\(|"
+        + _FN + r"(?:dispatch(?:_sync|_now)?|event|broadcast)\s*\(")),
     ("mail", re.compile(r"\bMail::|\bMailable\b|->mailer\s*\(|" + _FN + r"mail\s*\(")),
     ("notification", re.compile(r"\bNotification::|->notify(?:Now)?\s*\(|\bNotifications?\\")),
     ("files, cache or another store", re.compile(
@@ -112,7 +119,22 @@ NOT_ROLLED_BACK = [
     ("a schema change (it commits by itself)", re.compile(
         r"\bSchema::|->truncate\s*\(|(?i:\b(?:create|alter|drop|truncate|rename)\s+(?:table|index|database|schema|view)\b)")),
     ("exit or die (the transaction would be left open)", re.compile(_FN + r"(?:exit|die)\b\s*[(;]")),
+    ("another database connection (the transaction covers the default connection only)", re.compile(
+        r"\bDB::(?:connection|reconnect|purge|disconnect|setDefaultConnection|usingConnection)\s*\(|"
+        r"::(?:on|onWriteConnection)\s*\(|->(?:connection|setConnection|onWriteConnection)\s*\(")),
 ]
+
+# An Eloquent write fires the model's events and observers, which mail, notify, broadcast and queue
+# jobs, and a rollback takes none of that back. The query builder (`DB::table(...)->update(...)`)
+# fires none. `saveQuietly`, `updateQuietly` and `deleteQuietly` do not match this pattern.
+MODEL_WRITE = re.compile(
+    r"(?:->|::)(?:update|save|delete|forceDelete|restore|push|touch|increment|decrement|updateOrCreate|"
+    r"firstOrCreate|create|forceCreate|insert|insertOrIgnore|insertGetId|upsert|updateOrInsert|destroy)\s*\(")
+BUILDER_STATEMENT = re.compile(
+    r"^\s*(?:return\s+|\$\w+\s*=\s*)?DB::(?:table|update|insert|delete|statement|affectingStatement)\s*\(")
+WITHOUT_EVENTS = re.compile(r"::withoutEvents\s*\(")
+READS_FLAG = re.compile(r"\$prod_write_dry_run\b(?!\s*=[^=])")
+ASSIGNS_FLAG = re.compile(r"\$prod_write_dry_run\s*=(?!=)")
 
 
 class Stop(pr.Stop):
@@ -185,12 +207,51 @@ def refuse_while_away():
         )
 
 
+def php_code_only(code):
+    """The snippet without its comments and with the inside of its strings emptied: what is left is
+    code, so a word in a comment or a string is not taken for a read of `$prod_write_dry_run`."""
+    out, i, n = [], 0, len(code)
+    while i < n:
+        char = code[i]
+        if code.startswith("//", i) or (char == "#" and not code.startswith("#[", i)):
+            end = code.find("\n", i)
+            i = n if end < 0 else end
+        elif code.startswith("/*", i):
+            end = code.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        elif char in "'\"":
+            j = i + 1
+            while j < n and code[j] != char:
+                j += 2 if code[j] == "\\" else 1
+            out.append(char + char)
+            i = j + 1
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
+def model_writes(clean):
+    """The Eloquent write calls of the code (comments and strings already cut): every statement that is
+    not one `DB::table(...)` query-builder write. Statements are cut at `;`, `{` and `}`."""
+    found = []
+    for statement in re.split(r"[;{}]", clean):
+        calls = MODEL_WRITE.findall(statement)
+        if calls and not (len(calls) == 1 and BUILDER_STATEMENT.match(statement)):
+            found.append(calls[0].strip())
+    return found
+
+
 def refuse_what_cannot_be_rolled_back(code):
     for what, pattern in NOT_ROLLED_BACK:
         match = pattern.search(code)
         if match:
             raise Stop(f"the snippet holds {what}: `{match.group(0).strip()}` - a dry run cannot roll it back", REFUSED)
-    if DRY_FLAG in code:
+    clean = php_code_only(code)
+    if ASSIGNS_FLAG.search(clean):
+        raise Stop(f"the snippet assigns `{DRY_FLAG}`: it is set by this script and only read by the snippet", REFUSED)
+    if READS_FLAG.search(clean):
         return
     found = [(kind, pattern.search(code)) for kind, pattern in OUTSIDE_EFFECTS]
     found = [(kind, match.group(0).strip()) for kind, match in found if match]
@@ -199,6 +260,16 @@ def refuse_what_cannot_be_rolled_back(code):
         raise Stop(
             f"the snippet has effects outside the database that a rollback does not undo: {kinds}. "
             f"Give it a dry mode of its own (skip the call while `{DRY_FLAG}` is true), or hand the step to the developer",
+            REFUSED,
+        )
+    writes = [] if WITHOUT_EVENTS.search(clean) else model_writes(clean)
+    if writes:
+        raise Stop(
+            f"the snippet writes through an Eloquent model (`{writes[0]}`): the model's events and observers - "
+            "mail, notifications, broadcasts, queued jobs - run in the dry run and a rollback does not undo them. "
+            "Write with `DB::table(...)`, use `saveQuietly`/`updateQuietly`/`deleteQuietly`, run the writes inside "
+            f"`Model::withoutEvents(...)`, give the snippet a dry mode of its own (read `{DRY_FLAG}`), "
+            "or hand the step to the developer",
             REFUSED,
         )
 
