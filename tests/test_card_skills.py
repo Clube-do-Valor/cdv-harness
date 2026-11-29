@@ -411,13 +411,15 @@ class HouseAndDocsTest(unittest.TestCase):
         self.assertEqual(len(found), 1, "one paragraph of the house block holds the four card rules")
 
     def test_changelog_and_readme_describe_the_change(self):
+        # The card pattern shipped in v0.4.0 (tag v0.4.0 holds these bullets), so they sit under its heading.
         changelog = read(REPO_ROOT / "CHANGELOG.md")
-        unreleased = changelog.split("## Unreleased", 1)[1].split("\n## v", 1)[0]
-        bullets = [" ".join(b.split()) for b in re.split(r"\n(?=- )", unreleased) if b.strip().startswith("- ")]
+        self.assertIn("\n## v0.4.0\n", changelog, "CHANGELOG.md has a ## v0.4.0 heading")
+        shipped = changelog.split("\n## v0.4.0\n", 1)[1].split("\n## ", 1)[0]
+        bullets = [" ".join(b.split()) for b in re.split(r"\n(?=- )", shipped) if b.strip().startswith("- ")]
 
         def bullet(*patterns):
             found = [b for b in bullets if all(re.search(p, b) for p in patterns)]
-            self.assertTrue(found, f"no bullet of ## Unreleased holds all of {patterns}")
+            self.assertTrue(found, f"no bullet of ## v0.4.0 holds all of {patterns}")
             return found[0]
 
         bullet(r"New skill `cdv-notion-project`")

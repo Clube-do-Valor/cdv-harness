@@ -177,6 +177,42 @@ class ReleaseTest(HarnessTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("next version: v0.1.0", result.stdout)
 
+    def test_release_turns_unreleased_into_the_version_heading(self):
+        before = "# Changelog\n\n## Unreleased\n\n- Fix one bug.\n\n## v0.1.0\n\n- First version.\n"
+        after = "# Changelog\n\n## Unreleased\n\n## v0.1.1\n\n- Fix one bug.\n\n## v0.1.0\n\n- First version.\n"
+
+        # The branch is checked out in the core: the cut is committed there and the tree stays clean.
+        self.commit_core(self.core, {"CHANGELOG.md": before}, message="fix: one bug")
+        dry = self.release("--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(self.git(self.core, "show", "main:CHANGELOG.md").stdout, before)
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.core, "show", "v0.1.1:CHANGELOG.md").stdout, after)
+        main = self.git(self.core, "rev-parse", "main").stdout
+        self.assertEqual(self.git(self.core, "rev-parse", "v0.1.1^{commit}").stdout, main)
+        self.assertEqual(self.git(self.core_remote, "rev-parse", "main").stdout, main)
+        self.assertEqual(self.git(self.core, "log", "-1", "--format=%s", "main").stdout.strip(), "chore(release): v0.1.1")
+        self.assertEqual((self.core / "CHANGELOG.md").read_text(), after)
+        self.assertEqual(self.status(self.core), "")
+
+        # The core sits on another branch: the cut lands on the released branch only.
+        other = self.make_core(name="other", with_remote=True)
+        self.commit_core(other, {"CHANGELOG.md": before.replace("Fix one bug", "Add a thing")}, message="feat: a thing")
+        self.git(other, "checkout", "-q", "-b", "side")
+        self.commit_core(other, {"side.txt": "side\n"}, message="docs: side work")
+        result = self.harness("release", "--core", str(other), "--now", "2026-03-01")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            self.git(other, "show", "v0.2.0:CHANGELOG.md").stdout,
+            after.replace("v0.1.1", "v0.2.0").replace("Fix one bug", "Add a thing"),
+        )
+        self.assertEqual(self.git(other, "rev-parse", "v0.2.0^{commit}").stdout, self.git(other, "rev-parse", "main").stdout)
+        self.assertEqual(self.git(other, "symbolic-ref", "--short", "HEAD").stdout.strip(), "side")
+        self.assertEqual(self.status(other), "")
+        self.assertIn("Add a thing", (other / "CHANGELOG.md").read_text())
+        self.assertIn("## Unreleased\n\n- Add a thing", (other / "CHANGELOG.md").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()

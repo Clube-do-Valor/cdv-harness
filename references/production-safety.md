@@ -1,6 +1,6 @@
 # Production safety
 
-Shared reference, vendored to `.claude/harness/references/`. Load it before a plan is drafted, and give it to every builder, fixer and Verifier child. These rules bind the plan, the build (main session AND every child), every verification pass and the QA. The repository's note for this reference (`<profile.extension_dir>/references/production-safety.md`) names its command families, tables and external clients; read it with this file. Reading production goes through `.claude/harness/bin/prod-read` (skill `cdv-prod`), never a free-form `ssh`.
+Shared reference, vendored to `.claude/harness/references/`. Load it before a plan is drafted, and give it to every builder, fixer and reviewer child. These rules bind the plan, the build (main session AND every child), every verification pass and the QA. The repository's note for this reference (`<profile.extension_dir>/references/production-safety.md`) names its command families, tables and external clients; read it with this file. Reading production goes through `.claude/harness/bin/prod-read` (skill `cdv-prod`), and a production data write through `.claude/harness/bin/prod-write` (`cdv-prod` Step 3: a dry run, the `[PRODUCTION]` question, the approved snippet once), never a free-form `ssh`.
 
 ## 1. Production-impact analysis (before drafting the plan)
 

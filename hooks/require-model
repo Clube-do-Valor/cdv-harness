@@ -4,9 +4,13 @@
 Blocks (exit 2) a subagent call (`Agent`, formerly `Task`) with no `model`, and a call of the
 profile's `delegate_tool` whose target names no model or the model `inherit`, and prints the role
 table of the repository profile so the next call can name the role's model. A `fork` subagent
-inherits the parent's context by design and passes.
+inherits the parent's context by design and passes. A subagent call with no `model` also passes
+when its `subagent_type` has a definition (`.claude/agents/*.md` of the repository, or `agents/`
+of the config dir) whose frontmatter fixes its own `model` (any value but empty and `inherit`).
 """
 
+import os
+import re
 import sys
 
 sys.dont_write_bytecode = True
@@ -22,6 +26,47 @@ def named(model):
     return isinstance(model, str) and model.strip() != "" and model.strip().lower() != "inherit"
 
 
+def agent_dirs():
+    """Where the host reads agent definitions: the repository's, then the config dir's."""
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ.get("HOME") or str(Path.home()), ".claude")
+    return [h.repo_root() / ".claude" / "agents", Path(config).expanduser() / "agents"]
+
+
+def frontmatter(text):
+    """The `key: value` lines of a leading `---` block, values unquoted; {} with no block."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    values = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return values
+        match = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$", line)
+        if match:
+            value = re.split(r"\s#", match.group(2), maxsplit=1)[0].strip()
+            values[match.group(1)] = value.strip("\"'").strip()
+    return {}  # no closing line: not a frontmatter
+
+
+def definition_model(subagent_type):
+    """The model the definition of `subagent_type` fixes, or None when no definition is found. The
+    type is the definition's `name`, or its file name when it has none."""
+    wanted = subagent_type.strip()
+    if not wanted:
+        return None
+    for folder in agent_dirs():
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.md")):
+            try:
+                meta = frontmatter(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            if (meta.get("name") or path.stem) == wanted:
+                return meta.get("model", "")
+    return None
+
+
 def role_table(profile):
     lines = [f"{key}: {value}" for key, value in sorted(profile.items()) if key.startswith("role_") and isinstance(value, str)]
     if not lines:
@@ -35,7 +80,12 @@ def main(tool, tool_input, profile):
             return h.ALLOW, ""
         if named(tool_input.get("model")):
             return h.ALLOW, ""
+        kind = str(tool_input.get("subagent_type") or "")
+        if named(definition_model(kind)):
+            return h.ALLOW, ""
         what = f"this {tool} call names no model"
+        if kind.strip():
+            what += f", and no definition of `{kind.strip()}` fixes its model"
     else:
         delegate = h.setting(profile, "delegate_tool")
         if not delegate or tool != delegate:

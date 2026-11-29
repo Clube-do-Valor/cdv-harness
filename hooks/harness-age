@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""SessionStart hook: one warning line when this checkout's harness is older than the default branch's.
+
+Compares the `ref` of the checkout's `.claude/harness.lock` with the `ref` of the lock on the remote
+default branch as last fetched (`git show origin/<default branch>:.claude/harness.lock`); it never
+fetches. The default branch is the profile's `default_branch`, else the remote's HEAD
+(`origin/HEAD`), else `main` or `master`. Older: one line on stdout, which the host gives the
+session. Equal, newer, no remote, no lock, a ref that is not `vX.Y.Z`, or any error: nothing.
+Always exits 0: a broken hook must never stop a session.
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from pathlib import Path  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness_hook as h  # noqa: E402
+
+LOCK = ".claude/harness.lock"
+REMOTE = "origin"
+VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+GIT_TIMEOUT = 5
+
+
+def git(root, *args):
+    """The output of a git command in `root`, or None when it fails."""
+    proc = subprocess.run(
+        ["git", "-C", str(root), *args], capture_output=True, text=True, timeout=GIT_TIMEOUT,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+    )
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def version(lock_text):
+    """((major, minor, patch), ref) of a lock's `ref`, or (None, None)."""
+    try:
+        data = json.loads(lock_text)
+    except ValueError:
+        return None, None
+    ref = data.get("ref") if isinstance(data, dict) else None
+    match = VERSION_RE.match(ref.strip()) if isinstance(ref, str) else None
+    return (tuple(int(n) for n in match.groups()), ref.strip()) if match else (None, None)
+
+
+def default_branch(root, profile):
+    """The remote branch to compare with, as `origin/<name>`, or None when there is none."""
+    candidates = []
+    named = h.setting(profile or {}, "default_branch")
+    if named:
+        candidates.append(named)
+    head = git(root, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{REMOTE}/HEAD")
+    if head and head.strip().startswith(f"{REMOTE}/"):
+        candidates.append(head.strip()[len(REMOTE) + 1:])
+    candidates += ["main", "master"]
+    for name in candidates:
+        if git(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/{REMOTE}/{name}") is not None:
+            return f"{REMOTE}/{name}"
+    return None
+
+
+def warning(root):
+    lock = root / LOCK
+    if not lock.is_file():
+        return None
+    mine, my_ref = version(lock.read_text(encoding="utf-8"))
+    if mine is None:
+        return None
+    branch = default_branch(root, h.load_profile())
+    if branch is None:
+        return None
+    theirs_text = git(root, "show", f"{branch}:{LOCK}")
+    if theirs_text is None:
+        return None
+    theirs, their_ref = version(theirs_text)
+    if theirs is None or mine >= theirs:
+        return None
+    return (
+        f"harness: this checkout runs cdv-harness {my_ref}, older than {their_ref} on {branch}; "
+        f"its skills and scripts may be out of date - start the work from a fresh worktree of {branch}."
+    )
+
+
+def main():
+    try:
+        sys.stdin.read()
+    except (OSError, ValueError):
+        pass
+    try:
+        line = warning(h.repo_root())
+        if line:
+            print(line)
+    except Exception:  # noqa: BLE001 - fail open: never stop a session
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

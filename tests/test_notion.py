@@ -5509,9 +5509,11 @@ class SkillTextTest(unittest.TestCase):
         self.assertRegex(" ".join(load_client().__doc__.split()), r"date with no time in --where .* is the whole day in UTC")
 
     def test_changelog_and_catalog_list_cdv_notion(self):
+        # cdv-notion shipped in v0.4.0 (tag v0.4.0 holds its entry), so the entry sits under that heading.
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        unreleased = changelog.split("## Unreleased", 1)[1].split("\n## ", 1)[0]
-        self.assertIn("`cdv-notion`", unreleased)
+        self.assertIn("\n## v0.4.0\n", changelog, "CHANGELOG.md has a ## v0.4.0 heading")
+        shipped = changelog.split("\n## v0.4.0\n", 1)[1].split("\n## ", 1)[0]
+        self.assertRegex(shipped, r"\n- \*\*New skill `cdv-notion`:\*\*")
         self.assertIn("cdv-notion", (REPO_ROOT / "CATALOG.md").read_text(encoding="utf-8"))
         entries = json.loads((REPO_ROOT / "registry.json").read_text(encoding="utf-8"))
         entries = entries.get("skills", entries) if isinstance(entries, dict) else entries

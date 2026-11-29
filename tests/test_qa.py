@@ -1,14 +1,19 @@
 """cdv-qa: the agent tests in the browser, records each step with qa_report.py, keeps the external
-test records it creates in qa_manifest.py, and the skill says how (S4, C88)."""
+test records it creates in qa_manifest.py, and the skill says how (S4, C88). The browser it drives
+and the screenshot gallery the run stops on (S7: C51-C53)."""
 
+import json
 import re
 import subprocess
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from helpers import REPO_ROOT, HarnessTestCase
-from test_kickoff_profile import sentences
+from helpers import REPO_ROOT, SCHEMA, HarnessTestCase
+from test_kickoff_profile import SKILL as KICKOFF_SKILL
+from test_kickoff_profile import assert_skill_sentence, sentences
+from test_run_chain import section_text
 
 SCRIPTS = REPO_ROOT / "skills" / "cdv-qa" / "scripts"
 SKILL = REPO_ROOT / "skills" / "cdv-qa" / "SKILL.md"
@@ -16,13 +21,21 @@ STEP_FIELDS = ["what", "expected", "result", "screenshot"]
 RECORD_FIELDS = ["system", "type", "id"]
 
 
-def script(name, *args, cwd=None):
+def script(name, *args, cwd=None, env=None):
     return subprocess.run(
         [sys.executable, str(SCRIPTS / name), *[str(a) for a in args]],
         capture_output=True,
         text=True,
         cwd=str(cwd) if cwd else None,
+        env=env,
     )
+
+
+def schema_key(name):
+    """The block of one variable of profile.schema.yaml, up to the next variable."""
+    text = SCHEMA.read_text(encoding="utf-8")
+    match = re.search(rf"^  {re.escape(name)}:\n((?:    .*\n)+)", text, re.M)
+    return match.group(1) if match else ""
 
 
 class RunFolderCase(HarnessTestCase):
@@ -178,6 +191,122 @@ class QaManifestTest(RunFolderCase):
         self.assertEqual(proc.returncode, 2)
 
 
+class GalleryTest(RunFolderCase):
+    """The screenshot gallery the run stops on before the pull request (D17)."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.tmp / "state"
+        self.env["XDG_STATE_HOME"] = str(self.state)
+        self.folder = self.root / "RUN-invoice-export"
+        for what, name in (("Open the invoice list", "list.png"), ("Export the month", "export.png")):
+            proc = script(
+                "qa_report.py", "add", "--root", self.root, "--what", what, "--expected", "it shows",
+                "--result", "pass", "--screenshot", self.shot(name), env=self.env,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def signals(self, **values):
+        signals = {"feature": "invoice-export", "new_screen": False, "changes_existing_screen": False}
+        signals.update(values)
+        (self.folder / "signals.json").write_text(json.dumps(signals))
+
+    def away(self, hours):
+        flag = self.state / "cdv-harness" / "away"
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        until = datetime.now(timezone.utc) + timedelta(hours=hours)
+        flag.write_text(until.strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
+
+    def gallery(self, *args):
+        return script("qa_gallery.py", *args, "--root", self.root, env=self.env)
+
+    def test_changed_screen_shows_the_gallery_and_waits_once(self):
+        # No screen changed: the gallery is written for the card, and the run does not stop.
+        self.signals()
+        quiet = self.gallery("show")
+        self.assertEqual(quiet.returncode, 3, quiet.stdout + quiet.stderr)
+        self.assertIn("no screen changed", quiet.stdout)
+        self.assertEqual(self.gallery("ready").returncode, 0)
+
+        # A changed screen with the flag off: show the gallery and wait for one answer before the PR.
+        for signal in ("changes_existing_screen", "new_screen"):
+            with self.subTest(signal=signal):
+                self.signals(**{signal: True})
+                show = self.gallery("show")
+                self.assertEqual(show.returncode, 0, show.stdout + show.stderr)
+                self.assertRegex(show.stdout, r"(?i)wait for one answer before the pull request")
+                page = (self.folder / "gallery.html").read_text()
+                for name, what in (("list.png", "Open the invoice list"), ("export.png", "Export the month")):
+                    self.assertIn(f'src="shots/{name}"', page)
+                    self.assertIn(what, page)
+                waiting = self.gallery("ready")
+                self.assertEqual(waiting.returncode, 3, waiting.stdout + waiting.stderr)
+                self.assertIn("answer", waiting.stderr)
+                fine = self.gallery("answer", "--fine")
+                self.assertEqual(fine.returncode, 0, fine.stdout + fine.stderr)
+                self.assertEqual(self.gallery("ready").returncode, 0)
+                # One answer: a second one, with no gallery shown again, is refused.
+                again = self.gallery("answer", "--fine")
+                self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
+
+        # An answer naming a problem goes to a fixer and a re-shot; the PR waits for the new gallery.
+        self.signals(changes_existing_screen=True)
+        self.assertEqual(self.gallery("show").returncode, 0)
+        problem = self.gallery("answer", "--problem", "The export button overlaps the total")
+        self.assertEqual(problem.returncode, 1, problem.stdout + problem.stderr)
+        self.assertRegex(problem.stdout, r"(?i)fixer")
+        self.assertRegex(problem.stdout, r"(?i)re-shot")
+        self.assertIn("The export button overlaps the total", problem.stdout)
+        blocked = self.gallery("ready")
+        self.assertEqual(blocked.returncode, 3, blocked.stdout + blocked.stderr)
+        self.assertRegex(blocked.stderr, r"(?i)re-shot")
+        record = json.loads((self.folder / "gallery.json").read_text())
+        self.assertEqual(record["state"], "problem")
+        self.assertEqual(record["answers"][-1]["answer"], "The export button overlaps the total")
+        self.assertIs(record["answers"][-1]["problem"], True)
+        self.assertEqual(self.gallery("show").returncode, 0)
+        self.assertEqual(self.gallery("answer", "--fine").returncode, 0)
+        self.assertEqual(self.gallery("ready").returncode, 0)
+
+        # A gallery never shown is not ready; a bad answer exits 2.
+        (self.folder / "gallery.json").unlink()
+        self.assertEqual(self.gallery("ready").returncode, 3)
+        self.assertEqual(self.gallery("show").returncode, 0)
+        self.assertEqual(self.gallery("answer").returncode, 2)
+        self.assertEqual(self.gallery("answer", "--problem", "  ").returncode, 2)
+
+        # The kickoff runs it after the QA, shows the stop on the status page, and holds the PR on it.
+        step6 = section_text("Step 6 - Run the chain", KICKOFF_SKILL)
+        assert_skill_sentence(
+            self, step6, r"`qa_gallery\.py show`", r"exits? `0`", r"gallery", r"wait for one answer",
+            r"before the pull request", r"`run_status\.py[^`]*--waiting",
+        )
+        assert_skill_sentence(self, step6, r"`qa_gallery\.py answer --problem", r"fixer", r"re-shot", r"`qa_gallery\.py show`")
+        assert_skill_sentence(self, step6, r"`qa_gallery\.py ready`", r"`finalize`", r"exits? `0`")
+
+    def test_away_does_not_stop_on_the_gallery(self):
+        self.signals(changes_existing_screen=True)
+        self.away(hours=4)
+        show = self.gallery("show")
+        self.assertEqual(show.returncode, 3, show.stdout + show.stderr)
+        self.assertRegex(show.stdout, r"(?i)away")
+        self.assertTrue((self.folder / "gallery.html").is_file())
+        ready = self.gallery("ready")
+        self.assertEqual(ready.returncode, 0, ready.stdout + ready.stderr)
+        # The gallery that was not shown is on the list the developer gets when back.
+        decisions = (self.folder / "decisions.md").read_text()
+        self.assertRegex(decisions, r"(?m)^- D1 .*gallery.*by: away")
+        # The flag past: the run stops on the gallery again.
+        self.away(hours=-1)
+        self.assertEqual(self.gallery("show").returncode, 0)
+        # A flag that holds no time is treated as here: the run stops.
+        (self.state / "cdv-harness" / "away").write_text("soon\n")
+        self.assertEqual(self.gallery("show").returncode, 0)
+
+        away = section_text("While the developer is away", KICKOFF_SKILL)
+        assert_skill_sentence(self, away, r"gallery", r"no stop|does not stop", r"`qa_gallery\.py show`", r"exits? `3`")
+
+
 class QaSkillTest(unittest.TestCase):
     def assertSentence(self, *patterns):
         regexes = [re.compile(p, re.I) for p in patterns]
@@ -216,11 +345,29 @@ class QaSkillTest(unittest.TestCase):
         self.assertSentence(r"`step-by-step`", r"hand each step to the developer", r"record (their|the developer's) answer as the result")
 
     def test_worktree_starts_the_side_stack_or_asks_to_bring_the_branch(self):
-        self.assertSentence(r"`workspace: worktree`", r"start `profile\.qa_side_stack_script`")
+        self.assertSentence(r"`workspace: worktree`", r"start `profile\.qa_stack_script`")
         self.assertSentence(r"final report", r"address", r"login link")
         self.assertSentence(
-            r"`profile\.qa_side_stack_script` is `none`|that key is `none`", r"ask", r"bring the branch to the main checkout"
+            r"`profile\.qa_stack_script` is `none`|that key is `none`", r"ask", r"bring the branch to the main checkout"
         )
+        self.assertNotIn("qa_side_stack_script", SKILL.read_text(encoding="utf-8"))
+        self.assertRegex(schema_key("qa_stack_script"), r"required: false[\s\S]*`none`")
+
+    def test_qa_drives_the_browser_through_qa_browser_cmd(self):
+        self.assertSentence(r"`profile\.qa_browser_cmd`", r"no window", r"1440×900", r"drive")
+        self.assertSentence(r"developer's own Chrome", r"only when the developer asks to watch")
+        self.assertSentence(r"`profile\.qa_browser_cmd` is `none`", r"1440×900", r"final report")
+        # The command is the repository's: the schema declares the key, optional with `none`, and the
+        # core ships no browser of its own (door 7).
+        block = schema_key("qa_browser_cmd")
+        self.assertRegex(block, r"required: false")
+        self.assertRegex(block, r"no window")
+        self.assertRegex(block, r"default `none`")
+        shipped = [p.relative_to(REPO_ROOT).as_posix() for p in REPO_ROOT.rglob("*")
+                   if p.is_file() and ".git" not in p.parts and p.suffix in (".js", ".mjs", ".ts")]
+        self.assertEqual(shipped, [])
+        for path in SCRIPTS.glob("*.py"):
+            self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?i)import (playwright|selenium|pyppeteer)")
 
 
 if __name__ == "__main__":

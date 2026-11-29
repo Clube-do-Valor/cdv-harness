@@ -3,9 +3,11 @@ name: cdv-kickoff
 description: >
   Start a feature or a fix larger than a one-liner with one command - read the request (a card link,
   a chat thread, a brief) and the repository, propose the run profile through its scripts (track
-  small/medium/big, mode, chain, workspace, roles, optional steps), ask one question screen for
-  medium and big work and none for small, write and validate the run profile, then run the chain
-  (grilling, tlc-spec-lean plan, build and Verifier, review, fixes, browser QA, PR, pipeline, card)
+  small/medium/big/urgent, chain, roles, optional steps, what happens after the pull request), ask
+  one question screen (track, optional steps, after the pull request; on small only the after-PR
+  question), write and validate the run profile, then run the chain
+  (grilling, tlc-spec-lean plan, build, the tlc review and the code review together, one fix pass,
+  browser QA, PR, pipeline, card)
   with no prompt per stage, stopping only where the profile says. Triggers on "start this feature",
   "kickoff", "/cdv-kickoff", "começa essa feature", "vamos fazer esse card", or a hand-off from
   cdv-debug or cdv-grilling. Do NOT use for a pure root-cause investigation with no build
@@ -27,11 +29,40 @@ repository root:
 
 | Script | Does | Exit |
 | --- | --- | --- |
-| `propose_profile.py --signals <file> [--answer key=value ...]` | the proposed run profile on stdout | `0`, `2` a signal missing or outside its set |
+| `propose_profile.py --signals <file> [--answer key=value ...] [--out <file>]` | the proposed run profile on stdout, or in the `--out` file | `0`, `2` a signal missing or outside its set |
 | `run_profile.py validate <file>` | one line per error, naming the key | `0`, `1` invalid |
-| `run_status.py start\|done\|retry <stage> [--child <id>]`, `run_status.py show` | the order, the Verifier cap, the retries, one line per stage | `0`, `2` unknown stage, `3` refused |
+| `run_status.py start\|done\|retry <stage> [--child <id>] [--waiting <what>] [--line <text>]`, `run_status.py show` | the order (`verify` and `review` together, `fix` after both), the Verifier cap, the retries, one line per stage; each change rewrites the machine's status page | `0`, `2` unknown stage, `3` refused |
 | `role_target.py <role> [--run <file>] [--named-by-user]` | JSON target of a role: provider, model, effort | `0`, `2` a key not declared |
 | `brief.py render <role>` | the brief a child starts from | `0`, `2` no run profile |
+| `brief.py orders` | writes `standing-orders.md` and `handoffs/` into the work folder; keeps a `standing-orders.md` already there | `0`, `2` no run profile |
+| `away.py decide --question <text> --option <o> ... [--recommended <o>] [--chosen <o> --judge <id>] [--folder <dir>]` | while away, takes the recommended option (or a judge's) and appends it to `decisions.md` of the work folder | `0` taken, `2` no recommended option (a judge decides) or a bad option, `3` the developer is here |
+| `away.py approve-plan --judge <id>` | while away, rewrites the run profile with `approved_by: judge` and `after_pr: stop` and logs the approval | `0`, `3` the developer is here |
+| `away.py back` | once the developer is back, one list of every decision logged since the last list | `0`, `3` still away |
+
+`run_status.py`, `brief.py` and `away.py` take `--run <file>` before or after the subcommand.
+
+The status page: every `run_status.py` command that changes a stage rewrites `runs.json` and
+`runs.html` in `~/.local/state/cdv-harness/` (`$XDG_STATE_HOME/cdv-harness/` when that is set), one
+row per run of every repository on the machine: stage, child, since, what the run waits on the
+developer for and its last line. Pass `--waiting <what>` when the stage now waits on the developer
+(a stop, a question) and `--line <text>` with your status line; a run whose chain is complete keeps
+its row with `stage: done`.
+
+## While the developer is away
+
+The developer says they are away with `harness away on --until <time>` (an ISO time, or `+<hours>h`)
+from any session. The flag is machine-wide and holds its expiry, so it goes off by itself;
+`harness away off` ends it sooner and `harness away status` says which. `away.py` reads it:
+
+- Before every question dialog, the Step 3 screen included, run `away.py decide --question <text> --option <option> ... --recommended <the recommended option>`, one call per question (with `--folder <work folder>` while there is no run profile yet).
+- Exit `3` means the developer is here: ask the dialog as usual.
+- Exit `0` means the developer is away: no dialog is asked, the recommended option is taken and appended to `decisions.md` of the work folder, and the run goes on with it.
+- When a question has no recommended option while away, `away.py decide` exits `2`: start a judge child (role `judge`, target from `role_target.py judge`) with the question, its options and the evidence, then run `away.py decide` again with `--chosen <the judge's option> --judge <child id>`, which logs it.
+- While away, the stop `plan-approval` is answered by a judge child: when the plan is ready, start a judge child (role `judge`) with the plan and the request, and on its approval run `away.py approve-plan --judge <child id>`.
+- `away.py approve-plan` rewrites the run profile with `approved_by: judge` and `after_pr: stop` and logs the approval; then run the plan approved moment and start the build at once. A judge that does not approve gives its reasons: revise the plan and start a new judge child.
+- While away, the screenshot gallery is no stop: `qa_gallery.py show` exits `3`, appends the gallery it did not show to `decisions.md` (so the list the developer gets when back carries it), and the run goes on to the pull request.
+- A plan a judge approved is built up to the open pull request and no further: the merge, the deploy and every production step wait until the developer is back and has read the plan.
+- At the start of every orchestrator turn, a fresh session's included (after `run_status.py show`), run `away.py back`: once the flag is off it prints one list of every decision logged while the developer was away, which you give the developer before anything else, and each list is given once (exit `3` while still away).
 
 ## Step 0 - Load the profile and the extension
 
@@ -43,6 +74,8 @@ repository root:
 
 Below, `profile.<key>` is a value from the profile. A key that is missing or `none` means the
 repository does not have that thing: skip the step that needs it.
+
+The host tools `profile.delegate_tool`, `profile.restart_tool`, `profile.wait_tool` and `profile.worktree_tool` take their value on this machine from the consumer's local profile file (`.claude/harness/profile.local.yaml`, ignored by git), and the core ships each as `none`: this skill names no host's tool, and a key left `none` takes the fallback written where the key is used.
 
 ## Step 1 - Read the request and the repository, fill the signals
 
@@ -62,9 +95,9 @@ profile itself always comes from `propose_profile.py`.
 | `new_screen`, `screen_audience_other` | a new screen; its users are not the developer |
 | `changes_existing_screen`, `appearance_decision` | an existing screen changes; how something looks is to be decided |
 | `external_integration` | the external systems the change talks to, as a list (empty when none) |
+| `external_integration_changed` | the change writes to one of them or changes what is exchanged with it (fields, format, events); `false` when it only reads |
 | `access_kernel`, `money_or_contract`, `one_way_door` | the change touches access or permission, money or a contract, or something hard to reverse |
 | `repositories` | how many repositories change |
-| `main_checkout_free` | the main checkout has no uncommitted work and no other session in it (`git status`, the process list) |
 | `origin`, `waiting_reply` | `card`, `chat-thread`, `brief` or `direct`; someone is waiting for an answer |
 | `owner_must_validate` | a business rule someone must confirm before the build |
 | `no_precedent` | nothing like it exists in the code yet |
@@ -81,15 +114,34 @@ output. The output is the proposed run profile.
 ## Step 3 - The screen
 
 State the track in one line first, with the two or three signals that set it, so a wrong track is
-corrected before anything runs.
+corrected before anything runs. Then give the one-line summary of the run: the track, the QA, what
+happens after the pull request, and how it runs. The one-line summary says the run is "plan, then
+build" on every track (on small and urgent, which have no plan file, the request and the
+developer's answers are the plan). When the developer says "step by step", now or at any later
+point, run `propose_profile.py` again with `--answer mode=step-by-step` and write the run profile
+again: every stage then becomes a stop.
 
-- On a small track, state the profile in one line (track, mode, workspace, QA, what happens next)
-  and ask no question: go on to Step 4. The developer corrects it in a free message if it is wrong.
-- On a medium or big track, ask one question screen of at most four questions, in a single
-  `AskUserQuestion` call. Read [interview-principles.md](../cdv-grilling/references/interview-principles.md)
-  before writing it. Ask about the values that change the run the most, in this order: `track`,
-  `mode`, `workspace`, then the `optional` steps (multi-select) when any is proposed, or
-  `builder_role` when none is.
+The screen never asks `mode` or `workspace`: the mode is "plan, then build" unless the developer
+says "step by step", and every run is built in a fresh worktree (`propose_profile.py` always
+proposes `workspace: worktree`).
+
+- On a small track, ask only the `after_pr` question, in a single `AskUserQuestion` call, then go
+  on to Step 4. The developer corrects any other value in a free message.
+- On a medium, big or urgent track, ask one question screen of at most three questions in a single `AskUserQuestion` call: `track` (with `urgent` among its options), the `optional` steps (multi-select) when any is proposed, and `after_pr`.
+  Read [interview-principles.md](../cdv-grilling/references/interview-principles.md) before
+  writing it.
+- `urgent` is never proposed: the developer chooses it, on the screen or in the request (then run
+  `propose_profile.py` again with `--answer track=urgent` before the screen). Its option says what
+  it gives: no plan file (the request and the answers are the spec), the build in this session,
+  the tlc review and the code review together, browser QA only when a screen changes, then the
+  pull request.
+- The `after_pr` question is asked on every track, small and urgent included, before the build starts: stop at the open pull request (`stop`), merge when the pipeline is green (`merge-when-green`), or merge and deploy (`merge-and-deploy`).
+- When the developer gives a merge-and-deploy sentence (on the screen, in the request or at any later time), run `propose_profile.py` again with the screen's answers plus `--answer after_pr=merge-and-deploy` (or `merge-when-green`) and `--answer after_pr_sentence=<the developer's words>`, the developer's words unchanged, then write the run profile again and validate it.
+  An option picked on the dialog is recorded with the option's label as the sentence. A merge
+  with no sentence exits `2`.
+- With `approved_by: judge` (a plan a judge approved while the developer was away) `after_pr`
+  stays `stop`: the merge and the deploy wait until the developer has read the plan, and both
+  `propose_profile.py` and `run_profile.py validate` refuse any other value, naming `after_pr`.
 - The recommended option of every question is the proposed value, labelled as recommended, with
   the signal behind it in one line.
 - Each option carries its consequence in one line: what the developer gets, what it costs, what
@@ -99,13 +151,20 @@ corrected before anything runs.
 
 When the screen is answered, run `propose_profile.py` again with one `--answer key=value` per
 answer that differs from the proposal (`--answer optional=slack-draft,validation-page` for a
-list): the script derives every key that follows from an answer, so a changed track also changes
+list, `--answer optional=none` when the developer declines every optional step): the script derives every key that follows from an answer, so a changed track also changes
 the mode, the rounds and the review. A free-text answer that names no profile value is a decision
 for the plan: carry it into the grilling.
 
 ## Step 4 - Write and validate the run profile
 
-When the screen is answered (or, on a small track, right after the one line), write the run
+Every run that builds starts in a fresh worktree, on a new branch cut from the freshly fetched default branch, whatever its track, before the run profile is written: fetch `profile.default_branch` from the remote and cut the branch `<prefix>/<feature>` (a prefix of `profile.branch_prefixes`) from it in a new worktree, through `profile.worktree_setup_script` when present.
+`profile.worktree_setup_script` is the repository's one step that fetches, cuts the worktree and prepares it (dependencies, environment file, local profile), called as `<script> <branch>` from the main checkout; it prints the worktree's path on its last line.
+With `profile.worktree_setup_script` `none`, run `git fetch origin <profile.default_branch>`, then `git worktree add -b <branch> ../<profile.repo_name>-<feature> origin/<profile.default_branch>`.
+A setup script that fails is a mechanical step: run the two git commands above instead, note it in the work folder and go on.
+From then on the run works in that worktree: the work folder (with `signals.json`), the run profile, the skills and the scripts are read and written there, and the main checkout is never built in.
+When `profile.worktree_tool` is set, the run then moves into a new thread working in that worktree, and this thread ends as Step 6 says.
+
+When the screen is answered (on a small track, its one `after_pr` question), write the run
 profile file from the script's output, unedited:
 
 - with a plan (`planning: tlc-spec-lean`): `.specs/features/<feature>/run.yaml`, the work folder
@@ -116,6 +175,10 @@ Both must be ignored by git (`git check-ignore <path>`); when one is not, stop a
 pattern `profile.ephemeral_patterns` lacks.
 
 Then run `python3 .claude/skills/cdv-kickoff/scripts/run_profile.py validate <file>`. No stage starts until `run_profile.py validate <file>` exits `0`; on exit `1` fix the line it names and validate again.
+
+Then, before any stage starts, run `brief.py orders`: it writes `standing-orders.md` (the core's [template](references/standing-orders.md)) and the `handoffs/` folder into the work folder, and keeps a `standing-orders.md` already there.
+Every child's brief points at that file, and a rule the developer adds while the run is open goes
+at its end, so the next session and every new child carry it.
 
 ## Step 5 - Mode `investigate`
 
@@ -132,10 +195,10 @@ You are the orchestrator. The chain is the run profile's `chain`, in its order:
 | `research` | a child | `research` | `cdv-research-round` |
 | `grilling` | this session, with the developer | `orchestrator` | `cdv-grilling`, from the request and `signals.json` |
 | `plan` | this session | `orchestrator` | `tlc-spec-lean`, Plan phase, ending at the stop `plan-approval` |
-| `build` | a child (`builder: child`), or this session (`builder: inline`) | the run profile's `builder_role` | `tlc-spec-lean`, Checks and Build phases (with no plan: the change and its regression test) |
-| `verify` | a fresh child, never the author | `verifier` | `tlc-spec-lean`, Verify phase |
-| `review` | a fresh child | `reviewer` | `cdv-code-review`, bugs and regressions only |
-| `fix` | a child | `fixer` | `cdv-apply-review`, one commit per finding |
+| `build` | a child (`builder: child`), or this session (`builder: inline`) | the run profile's `builder_role` | `tlc-spec-lean`, Build phase (with no plan: the change and its regression test) |
+| `verify` | a fresh child, never the author | `verifier` | `tlc-spec-lean`, Review phase: the tlc review, once |
+| `review` | a fresh child, at the same time as `verify` | `reviewer` | `cdv-code-review`, bugs and regressions only, once |
+| `fix` | one child, after both reviews | `fixer` | `cdv-apply-review`, both lists, one commit per finding |
 | `qa` | a child | `qa` | `cdv-qa` |
 | `finalize` | this session | `orchestrator` | `cdv-finalize`, which opens the pull request through `cdv-open-pr` |
 | `watch` | this session | `orchestrator` | `watch_pipeline.py`, through `cdv-finalize` |
@@ -152,7 +215,7 @@ For each stage:
 3. Start the child with `profile.delegate_tool`, naming the provider, the model and the effort of
    the target. Where `profile.delegate_tool` is `none`, run each child stage as a native subagent on the model of the role (the `model` of `role_target.py`), never on an inherited model.
 4. When the stage's result is back and its gate is green, `run_status.py done <stage> --child <id>`.
-   With no review finding, record `fix` as started and done at once.
+   With no finding in either review, record `fix` as started and done at once.
 
 Rules of the run:
 
@@ -163,13 +226,45 @@ Rules of the run:
 - When the plan holds more than one delivery that could ship alone, or more than about a week and a half of work, say so at the plan stop and leave the split to the developer.
 - When the `ticket` stage ends, `card_contract.py check <card>` (in `cdv-notion-ticket/scripts/`) has exited `0`, or its findings are in the run's final report.
 - When the approved plan lists a one-way door in its `Landing` table, switch the run profile to `builder_role: builder_risk` (and validate it again) before you dispatch the builder.
-- After a Verifier round with findings, a builder or fixer child closes them and `verify` starts again. When `run_status.py start verify` exits `3` and marks the stage `capped` with findings open, write each open item, tagged `defect` or `proof-gap`, into the pull request description and continue to the review.
-- While the developer is away, stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says.
+- After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. Record both with `run_status.py start verify` and `run_status.py start review`: the two run at the same time, and `run_status.py start fix` exits `3` until both are done. `fix` is skipped only when both reviews are. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
+- When the `qa` stage ends, run `qa_gallery.py show` (in `.claude/skills/cdv-qa/scripts/`): when it exits `0` (a screen changed and the developer is here), show the developer the screenshot gallery it wrote (`gallery.html` in the work folder) and wait for one answer before the pull request, with the stop on the status page through `run_status.py done qa --child <id> --waiting "the screenshot gallery"`; exit `3` is no stop (no screen changed, or the developer is away).
+- Record that one answer with `qa_gallery.py answer --fine`, or with `qa_gallery.py answer --problem <the developer's words>` when it names a problem: the problem goes to one fixer child with the developer's words, then a QA child takes the re-shot of the steps the fix touches, and `qa_gallery.py show` runs again.
+- `finalize` starts only when `qa_gallery.py ready` exits `0` (the gallery answered fine, or no stop); a run whose `qa` stage is skipped has no gallery.
+- While the developer is away (`harness away`), stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says: the question waits for the list they get when back, and the only merge or deploy that runs is the one `after_pr` holds from the developer's own sentence.
 - The only external records a run creates unattended are its own test records (`unattended: own-test-records`), named with `profile.qa_test_marker` and deleted at the end.
-- A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child with the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: stop and report.
+- A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child from its handoff file (or its last commit), the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: three children of one stage have died, so the stage itself is in question, a decision that is the developer's: put it to the developer through the question dialog with the three handoff files.
 - Each optional step of the run profile runs from its recipe in `references/optional/<step>.md` of this skill, at the point the recipe names: [slack-draft](references/optional/slack-draft.md), [mock-before-after](references/optional/mock-before-after.md), [blind-judges](references/optional/blind-judges.md), [validation-page](references/optional/validation-page.md).
 - After every stage, print the stage's line of `run_status.py show`, so "where are we?" has an answer without a question.
 
-The run ends at the pull request: its description carries the review result, the QA steps with
-their screenshots, what stayed open after verification and the pipeline status. Merge, deploy and
-production steps belong to `cdv-rollout`, after the developer says the pull request merged.
+Handoffs, restarts and stops (the standing orders of the work folder say the same to every child):
+
+- At each stage boundary, write `handoffs/orchestrator-NN.md` in the work folder (HEAD, clean tree or not, the tests run with their result, what is next, what was not done), restart this thread with a fresh context through `profile.restart_tool` (one message naming the standing orders, the run profile and the new handoff file), and end the turn.
+  The next session starts by itself: its first action is `run_status.py show`, whose stage wins
+  over what a handoff file says, and it goes on with the next stage.
+- When the restart call answers with an error, send it once more. When `profile.restart_tool` is `none`, or the restart fails twice, go on with the next stage in this session and say so in the status line.
+- Never end a turn to ask the developer how to continue: a handoff or a restart is never a reason to wait for the developer.
+- A finished child is never sent a second message: more work starts a new child from its handoff file (`handoffs/<role>-NN.md`). The review, the code review and QA never run in a builder's session.
+- Do not poll a running child: end the turn, and its report wakes this session.
+- A run stops only at the stops of its run profile, for a decision that is the developer's (through the question dialog), and at its end. A handoff, a restart, a worktree to cut or a child that failed is never a stop: when a mechanical step fails, take its fallback, note it in the work folder and go on.
+- When `profile.worktree_tool` moves the run into a new thread (working in the run's fresh worktree), this thread's last message says that it is finished, names the thread that now runs the work as the orchestrator, and says that nothing will come back to it; from then on it relays nothing, no question and no status. With `profile.worktree_tool` `none`, the run's worktree is cut from this thread and the run stays here.
+
+With `after_pr: stop` the run ends at the open pull request: its description carries the review
+result, the QA steps with their screenshots, what stayed open after verification and the pipeline
+status. Merge, deploy and production steps then belong to `cdv-rollout`, after the developer says
+the pull request merged.
+The run goes past the pull request only on `merge-when-green` or `merge-and-deploy`, values recorded from the developer's own sentence and never on a plan a judge approved, which is always `stop`: then `cdv-rollout` runs `after_pr.py run` (wait for the pipeline, merge, and for a deploy the tag and the production steps).
+
+## The final report
+
+When the run ends, the final report carries a fixed block of four lines, tlc review, code review, QA and pipeline, each with its result (or `skipped` when the run profile skips it):
+
+```text
+tlc review: <findings found, fixed, left open>
+code review: <findings found, fixed, left open>
+QA: <steps walked, screenshots, problems>
+pipeline: <green, red, or not run, with its link>
+```
+
+Then it lists `findings.md` of the work folder, and asks for each finding, in one question screen, the developer's choice: a task in the project, a helpdesk ticket, or nothing.
+A run creates no card for a problem outside its task: a child writes it to `findings.md` as one
+numbered line, and the choice above is the only place it goes further.

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""PreToolUse hook: production is reached only through the read script.
+"""PreToolUse hook: production is reached only through the read and the write scripts.
 
 Blocks (exit 2) a shell command that runs `ssh` to a host listed in the profile's `prod_hosts`,
-unless the command is a call of `.claude/harness/bin/prod-read`. With no `prod_hosts`, it allows
-everything.
+unless the command is a call of `.claude/harness/bin/prod-read` or `.claude/harness/bin/prod-write`.
+With no `prod_hosts`, it allows everything. The body of a heredoc written to a file
+(`cat > notes.md <<EOF`) is text and is not read when its delimiter is quoted (`'EOF'`, `"EOF"`,
+`\EOF`); with an unquoted delimiter only the `$(...)` and backtick spans of the body are read, since
+bash runs them. The body of a heredoc fed to a shell, to `ssh`, to a pipe or to a process
+substitution (`cat > >(bash) <<EOF`) is read as commands.
 """
 
 import sys
@@ -15,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness_hook as h  # noqa: E402
 
 PROD_READ = ".claude/harness/bin/prod-read"
+PROD_WRITE = ".claude/harness/bin/prod-write"
+PROD_SCRIPTS = (PROD_READ, PROD_WRITE)
 
 
 def host_of(word):
@@ -28,8 +34,9 @@ def host_of(word):
     return word.split(":", 1)[0]
 
 
-def is_prod_read(words):
-    return bool(words) and (words[0] == PROD_READ or words[0].endswith("/" + PROD_READ))
+def is_prod_script(words):
+    """The segment is a call of prod-read or prod-write (by its vendored path, relative or absolute)."""
+    return bool(words) and any(words[0] == s or words[0].endswith("/" + s) for s in PROD_SCRIPTS)
 
 
 def main(tool, tool_input, profile):
@@ -42,9 +49,9 @@ def main(tool, tool_input, profile):
     command = tool_input.get("command")
     if not hosts or not isinstance(command, str):
         return h.ALLOW, ""
-    for segment in h.segments(command):
+    for segment in h.segments(h.drop_file_heredocs(command)):
         words = h.command_words(segment)
-        if is_prod_read(words):
+        if is_prod_script(words):
             continue
         for index, word in enumerate(words):
             if word.rsplit("/", 1)[-1] != "ssh":
@@ -53,8 +60,9 @@ def main(tool, tool_input, profile):
             if reached:
                 return h.BLOCK, (
                     f"prod-ssh: `ssh` to the production host {reached[0]} is refused. Production is read "
-                    f"only through {PROD_READ} (a read-only session, rows capped, every call logged); "
-                    "see the cdv-prod skill. A production write is asked for, never run over a free-form ssh."
+                    f"only through {PROD_READ} (a read-only session, rows capped, every call logged) and "
+                    f"written only through {PROD_WRITE} (a dry run, the PRODUCTION question, the approved "
+                    "snippet once); see the cdv-prod skill. Never a free-form ssh."
                 )
     return h.ALLOW, ""
 

@@ -404,7 +404,7 @@ def read_lock(path):
     return data
 
 
-def lock_text(source, ref, commit, tree_sha, house_sha, paths, deny, files, hooks=None, hooks_by_event=None):
+def lock_text(source, ref, commit, tree_sha, house_sha, paths, deny, files, hooks=None, hooks_by_event=None, env=None):
     def js(value):
         return json.dumps(value, ensure_ascii=False)
 
@@ -429,6 +429,8 @@ def lock_text(source, ref, commit, tree_sha, house_sha, paths, deny, files, hook
         out += array("hooks", list(hooks))
     if hooks_by_event is not None:
         out.append(f'  "hooks_by_event": {js(hooks_by_event)},')
+    if env is not None:
+        out.append(f'  "env": {js(env)},')
     ordered = sorted(files, key=path_key)
     if ordered:
         out.append('  "files": {')
@@ -608,8 +610,18 @@ HOOK_COMMAND_RE = re.compile(re.escape(HOOK_COMMAND_PREFIX) + r"[A-Za-z0-9][A-Za
 
 # The hook events a core entry may sit under. The lock keeps PreToolUse under `hooks`, as v0.3.0
 # wrote it, and the others under `hooks_by_event` (door 5).
-HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
-POST_EVENTS = HOOK_EVENTS[1:]
+HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart")
+POST_EVENTS = ("PostToolUse", "PostToolUseFailure")
+
+
+def lock_hooks_by_event(entries):
+    """The lock's `hooks_by_event`: the two post events always (as v0.4.0 wrote them, empty when
+    unwired), then every other event past PreToolUse that has entries (SessionStart)."""
+    out = {event: list(entries.get(event) or []) for event in POST_EVENTS}
+    for event in HOOK_EVENTS[1:]:
+        if event not in out and entries.get(event):
+            out[event] = list(entries[event])
+    return out
 # At user level a hook is reached through the config dir the session runs with (door 3).
 USER_HOOK_PREFIX = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/harness/hooks/'
 
@@ -694,14 +706,61 @@ def merge_hooks(data, core_hooks, previous_hooks, where):
         data.pop("hooks")
 
 
-def merge_settings(settings_text, core_deny, previous_deny, core_hooks=None, previous_hooks=None):
-    """Merge the core deny list into permissions.deny and the core hook entries of each event into
-    the same event under `hooks`. What the previous sync wrote and the core dropped is removed;
-    every other entry of the repository stays as it is."""
+ENV_CORE = "settings/env-core.json"
+ENV_NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
+
+def read_core_env(blob):
+    """{name: value} of settings/env-core.json: the environment every session of a consumer runs
+    with (the host applies `env` of `.claude/settings.json` to its tool calls and hooks).
+    `PYTHONDONTWRITEBYTECODE` keeps every vendored script, the third-party ones included, from
+    writing a `__pycache__` beside itself."""
+    if blob is None:
+        return {}
+    try:
+        doc = json.loads(blob)
+        if not isinstance(doc, dict):
+            raise ValueError("the file must hold an object of variables")
+        for name, value in doc.items():
+            if not ENV_NAME_RE.match(name):
+                raise ValueError(f"{name!r} is not an environment variable name")
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
+    except ValueError as exc:
+        raise HarnessError(f"{ENV_CORE} is invalid: {exc}")
+    return doc
+
+
+def merge_env(data, core_env, previous_env, where):
+    """Set each core variable under data["env"]; a variable the previous sync wrote and the core
+    dropped is removed when it still holds the written value. Every other variable stays."""
+    if not core_env and not previous_env:
+        return
+    env = data.get("env")
+    if env is None:
+        env = {}
+    if not isinstance(env, dict):
+        raise HarnessError(f"{where}: env must be an object")
+    for name, value in previous_env.items():
+        if name not in core_env and env.get(name) == value:
+            env.pop(name)
+    env.update(core_env)
+    if env:
+        data["env"] = env
+    else:
+        data.pop("env", None)
+
+
+def merge_settings(settings_text, core_deny, previous_deny, core_hooks=None, previous_hooks=None,
+                   core_env=None, previous_env=None):
+    """Merge the core deny list into permissions.deny, the core hook entries of each event into
+    the same event under `hooks`, and the core variables into `env`. What the previous sync wrote
+    and the core dropped is removed; every other entry of the repository stays as it is."""
     text = merge_deny(settings_text, core_deny, previous_deny)
     data = json.loads(text)
     before = json.dumps(data, sort_keys=True)
     merge_hooks(data, core_hooks or {}, previous_hooks or {}, ".claude/settings.json")
+    merge_env(data, core_env or {}, previous_env or {}, ".claude/settings.json")
     if json.dumps(data, sort_keys=True) == before:
         return text
     return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
@@ -823,6 +882,7 @@ def apply_sync(repo, profile, tree, tag, source_label, pr):
             raise HarnessError(f"{tag} has no {needed}")
     blobs = tree.read_many(wanted + ["settings/deny-core.json", "instructions/house.md"])
     core_hooks = read_core_hooks(tree.read(HOOKS_CORE) if tree.has(HOOKS_CORE) else None)
+    core_env = read_core_env(tree.read(ENV_CORE)) if tree.has(ENV_CORE) else None
 
     vendored = {}
     for dest, (src, executable) in selected.items():
@@ -845,6 +905,7 @@ def apply_sync(repo, profile, tree, tag, source_label, pr):
     previous_files = {p: s for p, s in (previous.get("files") or {}).items() if safe_lock_path(p)}
     previous_deny = previous.get("deny") or []
     previous_hooks = previous_hooks_of(previous)
+    previous_env = previous.get("env") if isinstance(previous.get("env"), dict) else {}
 
     instructions_path = repo / instructions_rel
     settings_rel = ".claude/settings.json"
@@ -860,6 +921,8 @@ def apply_sync(repo, profile, tree, tag, source_label, pr):
         previous_deny,
         core_hooks,
         previous_hooks,
+        core_env,
+        previous_env,
     )
     instructions_text = apply_house(
         instructions_path.read_text(encoding="utf-8") if instructions_path.is_file() else None, tag, body
@@ -875,7 +938,8 @@ def apply_sync(repo, profile, tree, tag, source_label, pr):
         core_deny,
         file_shas,
         core_hooks["PreToolUse"],
-        {event: core_hooks[event] for event in POST_EVENTS},
+        lock_hooks_by_event(core_hooks),
+        core_env,
     )
 
     removals = sorted((p for p in previous_files if p not in vendored), key=path_key)
@@ -1085,7 +1149,7 @@ def sync_user(tag, from_=None, source=None, config_dir=None):
             lock_path,
             lock_text(source_label, tag, tree.commit, tree_hash(files), "", paths, [], files,
                       hook_entries.get("PreToolUse", []),
-                      {event: hook_entries.get(event, []) for event in POST_EVENTS}).encode("utf-8"),
+                      lock_hooks_by_event(hook_entries)).encode("utf-8"),
         )
     info(f"installed {len(user_skills)} skills from {tag} into {config / 'skills'}")
     if hook_files:
@@ -1927,6 +1991,302 @@ def cmd_third_party(args):
     return 0
 
 
+CHANGELOG = "CHANGELOG.md"
+UNRELEASED_RE = re.compile(r"^## Unreleased[ \t]*$", re.M)
+
+
+def cut_changelog_text(text, version):
+    """The changelog with its `## Unreleased` heading turned into `## <version>` under a fresh,
+    empty `## Unreleased`; None when it has no such heading."""
+    match = UNRELEASED_RE.search(text)
+    if not match:
+        return None
+    return text[: match.start()] + f"## Unreleased\n\n## {version}" + text[match.end() :]
+
+
+def worktree_of(core, branch):
+    """The worktree that has `branch` checked out, or None."""
+    current = None
+    for line in git_out(core, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            current = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and current:
+            return Path(current)
+    return None
+
+
+def cut_changelog(core, branch, version):
+    """Commit `chore(release): <version>` on `branch` with the changelog cut for the version. In the
+    worktree that has the branch checked out, through a commit of that one file; with the branch
+    checked out nowhere, by writing the commit object directly. Returns True when a commit was made."""
+    shown = git(core, "show", f"{branch}:{CHANGELOG}", check=False)
+    if shown.returncode != 0:
+        warn(f"{branch} has no {CHANGELOG}; no changelog heading was cut")
+        return False
+    text = cut_changelog_text(shown.stdout.decode("utf-8"), version)
+    if text is None:
+        warn(f"{CHANGELOG} on {branch} has no `## Unreleased` heading; no changelog heading was cut")
+        return False
+    message = f"chore(release): {version}"
+    checkout = worktree_of(core, branch)
+    if checkout is not None:
+        if git_out(checkout, "status", "--porcelain", "--", CHANGELOG):
+            raise HarnessError(f"{CHANGELOG} has uncommitted changes in {checkout}; nothing was tagged")
+        (checkout / CHANGELOG).write_text(text, encoding="utf-8")
+        git(checkout, "add", "--", CHANGELOG)
+        git(checkout, "commit", "-q", "--only", "-m", message, "--", CHANGELOG)
+        return True
+    old = git_out(core, "rev-parse", "--verify", f"refs/heads/{branch}")
+    blob = git(core, "hash-object", "-w", "--stdin", input_bytes=text.encode("utf-8")).stdout.decode().strip()
+    entries = []
+    for entry in git(core, "ls-tree", "-z", old).stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, _tab, path = entry.partition(b"\t")
+        if path == CHANGELOG.encode():
+            mode, kind, _sha = meta.split(b" ")
+            meta = b" ".join([mode, kind, blob.encode()])
+        entries.append(meta + b"\t" + path)
+    tree = git(core, "mktree", "-z", input_bytes=b"\0".join(entries) + b"\0").stdout.decode().strip()
+    commit = git(core, "commit-tree", tree, "-p", old, "-m", message).stdout.decode().strip()
+    git(core, "update-ref", f"refs/heads/{branch}", commit, old)
+    return True
+
+
+def kickoff_common():
+    """The kickoff's shared module (`skills/cdv-kickoff/scripts/run_common.py` of this core), which
+    holds the away flag of door 4 for `harness away`, the kickoff and `prod-write` alike."""
+    sys.dont_write_bytecode = True
+    scripts = str(default_core() / "skills" / "cdv-kickoff" / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import run_common  # noqa: PLC0415
+
+    return run_common
+
+
+def cmd_away(args):
+    common = kickoff_common()
+    if args.state == "on":
+        if args.until is None:
+            raise HarnessError("away on: --until <ISO time or +<hours>h> is required", 2)
+        try:
+            common.write_away(common.parse_until(args.until))
+        except common.ScriptError as exc:
+            raise HarnessError(str(exc), 2) from exc
+        except OSError as exc:
+            raise HarnessError(f"away on: cannot write {common.away_path()}: {exc.strerror}") from exc
+    elif args.until is not None:
+        raise HarnessError(f"away {args.state}: --until goes with `on` only", 2)
+    elif args.state == "off":
+        common.clear_away()
+    info(common.away_line())
+    return 0
+
+
+# ---------------------------------------------------------------------------------------
+# worktrees: the merged, clean worktrees of a repository, removed after a yes (D28)
+# ---------------------------------------------------------------------------------------
+
+# Docker Compose labels every container it starts with the folder it was started from: a QA side
+# stack started inside a worktree is found by that label. A container started by a plain `docker run`
+# has no label: it is found by a bind mount whose source lies inside the worktree.
+QA_CONTAINER_FORMAT = ('{{.ID}}\t{{.Label "com.docker.compose.project"}}'
+                       '\t{{.Label "com.docker.compose.project.working_dir"}}\t{{.Mounts}}')
+
+
+def human_size(size):
+    for unit in ("B", "KB", "MB"):
+        if size < 1024:
+            return f"{size} B" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} GB"
+
+
+def tree_size(path):
+    total = 0
+    for folder, _dirs, files in os.walk(path, onerror=lambda _error: None):
+        for name in files:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(folder, name)).st_size
+    return total
+
+
+def worktree_blocks(main):
+    """`git worktree list --porcelain` as one dict per worktree, the main one first."""
+    blocks, current = [], {}
+    for line in git_out(main, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if not line:
+            if current:
+                blocks.append(current)
+            current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    return blocks
+
+
+def qa_containers():
+    """(container id, [folders it was started from or mounts]) of every container on the machine that
+    has a compose working dir or a bind mount; [] without docker."""
+    docker = shutil.which("docker")
+    if not docker:
+        return []
+    try:
+        proc = subprocess.run([docker, "ps", "-a", "--no-trunc", "--format", QA_CONTAINER_FORMAT],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        warn(f"docker ps failed ({exc}); QA containers are not listed")
+        return []
+    if proc.returncode != 0:
+        warn(f"docker ps exited {proc.returncode}; QA containers are not listed")
+        return []
+    found = []
+    for line in proc.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) < 3 or not fields[0]:
+            continue
+        folders = [fields[2]] if fields[2] else []
+        if len(fields) >= 4:  # `Mounts` shows a volume by its name and a bind mount by its source path
+            folders += [m for m in fields[3].split(",") if m.startswith("/")]
+        if folders:
+            found.append((fields[0], folders))
+    return found
+
+
+def inside(path, folder):
+    path, folder = os.path.normpath(path), os.path.normpath(folder)
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def worktree_repo(repo):
+    """(main checkout, default branch, base ref) of the repository holding `repo`; exit 2 when none."""
+    path = Path(repo).expanduser()
+    if not path.is_dir() or git(path, "rev-parse", "--git-dir", check=False).returncode != 0:
+        raise HarnessError(f"{repo}: not a git repository", 2)
+    blocks = worktree_blocks(path)
+    main = Path(blocks[0]["worktree"])
+    default = kickoff_common().setting(kickoff_common().repo_profile(main), "default_branch")
+    if not default:
+        head = git(main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
+        default = head.stdout.decode().strip().split("/", 1)[-1] if head.returncode == 0 else "main"
+    base = next((ref for ref in (f"origin/{default}", default)
+                 if git(main, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", check=False).returncode == 0), None)
+    return main, blocks, default, base
+
+
+def worktree_rows(repo, containers, now=None):
+    """(main checkout, base ref, removable rows, skipped {path: reason}).
+
+    A row is a linked worktree on a branch other than the default one, whose branch tip came into
+    the default branch through a merge (an ancestor of it, off its first-parent line: a fresh
+    branch with no commit of its own is not merged), and whose tree is clean (no change, no
+    untracked file)."""
+    main, blocks, default, base = worktree_repo(repo)
+    now = now or datetime.datetime.now(datetime.timezone.utc).timestamp()
+    common = kickoff_common()
+    first_parent = set(git_out(main, "rev-list", "--first-parent", base).split()) if base else set()
+    rows, skipped = [], {}
+    for block in blocks[1:]:
+        path = block.get("worktree", "")
+        branch = block.get("branch", "").removeprefix("refs/heads/")
+        reason = None
+        if not branch:
+            reason = "no branch (detached)"
+        elif "locked" in block or "prunable" in block or not Path(path).is_dir():
+            reason = "locked or missing"
+        elif branch == default:
+            reason = "on the default branch"
+        elif base is None:
+            reason = f"no {default} branch to compare with"
+        else:
+            tip = git_out(main, "rev-parse", f"refs/heads/{branch}")
+            merged = git(main, "merge-base", "--is-ancestor", tip, base, check=False).returncode == 0
+            if not merged or tip in first_parent:
+                reason = f"branch not merged into {base}"
+            elif git_out(path, "status", "--porcelain"):
+                reason = "the tree is not clean"
+        if reason:
+            skipped[path] = reason
+            continue
+        stamp = int(git_out(main, "log", "-1", "--format=%ct", f"refs/heads/{branch}"))
+        runs = [common.run_folder(path, p) for p in common.run_profiles(path)]
+        rows.append({
+            "path": path,
+            "branch": branch,
+            "size": tree_size(path),
+            "age": max(0, int((now - stamp) // 86400)),
+            "runs": sorted({str(r) for r in runs if Path(r).is_dir()}),
+            "containers": [cid for cid, folders in containers if any(inside(f, path) for f in folders)],
+        })
+    return main, base, rows, skipped
+
+
+def remove_worktree(main, row):
+    if git_out(row["path"], "status", "--porcelain"):
+        raise HarnessError(f"{row['path']}: the tree changed since it was listed; left as it is")
+    # The worktree goes first and takes its own run folders with it (they are ignored files; git
+    # refuses to remove a tree holding tracked or untracked changes, and then nothing else is touched:
+    # the containers keep running and the run folders stay). Only a run folder outside the worktree is
+    # removed by hand: never a path that holds tracked files.
+    git(main, "worktree", "remove", row["path"])
+    if row["containers"]:
+        proc = subprocess.run([shutil.which("docker") or "docker", "rm", "-f", *row["containers"]],
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            warn(f"{row['path']}: docker rm exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+    for folder in row["runs"]:
+        if not inside(folder, row["path"]):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def cmd_worktrees(args):
+    repos = args.repo or [os.getcwd()]
+    for repo in repos:  # every path is a repository before anything is printed
+        worktree_repo(repo)
+    containers = qa_containers()
+    only = os.path.realpath(args.worktree) if args.worktree else None
+    listed = []
+    for repo in repos:
+        main, base, rows, skipped = worktree_rows(repo, containers)
+        if only:
+            rows = [r for r in rows if os.path.realpath(r["path"]) == only]
+        info(f"repo {main} (merged into {base or 'no default branch'}):")
+        if not rows:
+            info("  nothing to remove: no worktree whose branch is merged and whose tree is clean")
+        for row in rows:
+            listed.append((main, row))
+            info(f"  {len(listed)}. {row['path']}  {row['branch']}  {human_size(row['size'])}  {row['age']}d"
+                 f"  run folders: {len(row['runs'])}  QA containers: {len(row['containers'])}")
+        for path, reason in skipped.items():
+            if only and os.path.realpath(path) == only:
+                info(f"  {path} stays: {reason}")
+        if only and not rows and not any(os.path.realpath(p) == only for p in skipped):
+            info(f"  {args.worktree} is not a linked worktree of this repository")
+    if not listed:
+        return 1
+    if not args.remove:
+        return 0
+    sys.stdout.write(f"Remove these {len(listed)} worktree(s) with their run folders and QA containers? [y/N] ")
+    sys.stdout.flush()
+    answer = sys.stdin.readline().strip().lower()
+    print()
+    if answer not in ("y", "yes"):
+        info("nothing removed")
+        return 0
+    failed = 0
+    for main, row in listed:
+        try:
+            remove_worktree(main, row)
+            info(f"removed {row['path']}")
+        except HarnessError as exc:
+            failed += 1
+            print(f"harness: {exc}", file=sys.stderr)
+    if failed:
+        raise HarnessError(f"{failed} worktree(s) not removed")
+    return 0
+
+
 def cmd_release(args):
     core = Path(args.core or default_core()).resolve()
     branch = args.branch
@@ -1983,9 +2343,17 @@ def cmd_release(args):
             print(line)
         raise HarnessError(f"scan: {len(findings)} finding(s) in {branch}; nothing was tagged")
     check_identity(core, patterns, allowlist)
+    cut = cut_changelog(core, branch, version)
     git(core, "tag", "-a", version, "-m", f"release {version}", branch)
     git(core, "push", "origin", version)
     info(f"tagged and pushed {version} ({basis})")
+    if cut:
+        # The released branch holds the cut heading too, or the next release would list these
+        # entries again under its own version.
+        pushed = git(core, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", check=False)
+        if pushed.returncode != 0:
+            detail = (pushed.stdout + pushed.stderr).decode("utf-8", "replace").strip()
+            warn(f"{branch} was not pushed ({detail}); push its `chore(release): {version}` commit yourself")
 
     consumers_file = Path(args.consumers or Path(os.environ.get("HOME") or Path.home()) / ".config" / "cdv-harness" / "consumers.yaml")
     if not consumers_file.is_file():
@@ -2078,6 +2446,19 @@ def build_parser():
                    help="also scan the author, committer and message of these commits, and the annotated tags")
     p.add_argument("paths", nargs="*")
     p.set_defaults(func=cmd_scan)
+
+    p = sub.add_parser("away", help="say the developer is away until a time, machine-wide; or back, or which")
+    p.add_argument("state", choices=["on", "off", "status"])
+    p.add_argument("--until", help="with on: an ISO time (2026-12-01T08:00, the machine's clock unless it has Z "
+                                   "or an offset) or +<hours>h; exit 2 when bad or past")
+    p.set_defaults(func=cmd_away)
+
+    p = sub.add_parser("worktrees", help="list the merged, clean worktrees of a repository; --remove them after a yes")
+    p.add_argument("--repo", action="append", help="a repository or one of its worktrees (repeatable; default: here)")
+    p.add_argument("--worktree", help="only this worktree's row")
+    p.add_argument("--remove", action="store_true",
+                   help="after a yes on the input, remove the listed worktrees with their run folders and QA containers")
+    p.set_defaults(func=cmd_worktrees)
     return parser
 
 

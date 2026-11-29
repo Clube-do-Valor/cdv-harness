@@ -4,7 +4,7 @@ This block is written by `harness sync` from the cdv-harness core. Change it in 
 
 ### The vendored core
 
-- `.claude/skills/` (the house skills and the vendored third-party ones), `.claude/rules/core/`, `.claude/harness/bin/`, `.claude/harness/hooks/` and `.claude/harness/references/` are copies of the core, pinned by `.claude/harness.lock`, and the core hooks are wired in `.claude/settings.json` under `hooks.PreToolUse`, `hooks.PostToolUse` and `hooks.PostToolUseFailure`. The CI gate (`sh .claude/harness/bin/verify.sh`) fails a pull request that edits them. A change to them goes to the core first: `harness propose`, then a new tag and `harness sync`. An emergency commit that must touch them carries a `Harness-skip: <reason>` trailer.
+- `.claude/skills/` (the house skills and the vendored third-party ones), `.claude/rules/core/`, `.claude/harness/bin/`, `.claude/harness/hooks/` and `.claude/harness/references/` are copies of the core, pinned by `.claude/harness.lock`, and the core hooks are wired in `.claude/settings.json` under `hooks.PreToolUse`, `hooks.PostToolUse` and `hooks.PostToolUseFailure`, beside the core's `env` (`PYTHONDONTWRITEBYTECODE=1`, so no vendored script leaves a `__pycache__`). The CI gate (`sh .claude/harness/bin/verify.sh`) fails a pull request that edits them. A change to them goes to the core first: `harness propose`, then a new tag and `harness sync`. An emergency commit that must touch them carries a `Harness-skip: <reason>` trailer.
 - A fact of this repository that a core skill needs goes to the profile or to that skill's extension (`<extension_dir>/cdv-<skill>.md`), never into the vendored copy.
 
 ### Load context before editing
@@ -13,10 +13,10 @@ The code is the source of truth. What it cannot hold — external contracts, agr
 
 ### Session hygiene
 
-- **Waiting:** never `sleep N` in Bash. One `Monitor` per long-running process; when it expires, re-arm it and say so.
+- **Waiting:** never `sleep N` in Bash. Wait on a long-running process with the host's wait tool named in `profile.wait_tool` (set in the local profile file of the machine), one per process; when it expires, re-arm it and say so. With `profile.wait_tool` missing or `none`, start the process in the background, end the turn, and read its output when the session is woken again.
 - **Automatic notifications** (a fork source, a notification for a waiter that was killed, a teammate idle notice) carry no user text. Answer with one line at most, or not at all. Never re-explain the session state or ask the pending question again — the user did not speak.
 - **Chrome MCP:** text before pixels. `get_page_text`/`read_page` first; screenshot only when layout matters; never navigate to or capture a `chrome-extension://` URL (the extension cannot see it). Heavy single-page apps freeze the renderer under repeated screenshots — one screenshot, then text tools.
-- **Production** is read only through `.claude/harness/bin/prod-read` (the `cdv-prod` skill): a free-form `ssh` to a host of the profile's `prod_hosts` is blocked by the `prod-ssh` hook.
+- **Production** is read only through `.claude/harness/bin/prod-read` and written only through `.claude/harness/bin/prod-write` (the `cdv-prod` skill): a free-form `ssh` to a host of the profile's `prod_hosts` is blocked by the `prod-ssh` hook.
 - **Investigating is not implementing.** In planning or debugging steps, probes are read-only one-line REPL queries (the profile's `cmd_tinker`), grep and file reads. No file is written — not in the app, not in a container's `/tmp` — before the user approves a plan. A probe that needs more than one line is asked for first.
 
 ### Working standards

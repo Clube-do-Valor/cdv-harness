@@ -98,6 +98,33 @@ class RequireModelTest(HookCase):
         )
         self.assertAllows(self.hook("require-model", self.call("Task", {"prompt": "p", "model": "sonnet"})))
 
+    def test_require_model_allows_only_a_type_whose_definition_fixes_the_model(self):
+        def agent(subagent_type):
+            return self.hook("require-model", self.call("Agent", {"prompt": "p", "subagent_type": subagent_type}))
+
+        agents = self.repo / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        # `Explore` has no definition file: blocked.
+        self.assertFalse((agents / "Explore.md").exists())
+        self.assertBlocks(agent("Explore"), *ROLE_LINES)
+        # A definition that fixes `model: sonnet`: allowed, by file name and by frontmatter name.
+        (agents / "reader.md").write_text("---\nname: reader\ndescription: reads\nmodel: sonnet\n---\n\nRead.\n")
+        self.assertAllows(agent("reader"))
+        (agents / "file-name.md").write_text("---\nname: named-type\nmodel: 'opus'\n---\n\nWork.\n")
+        self.assertAllows(agent("named-type"))
+        # `model: inherit`, an empty model, and no model line: blocked.
+        for kind, line in (("inheritor", "model: inherit\n"), ("empty", "model:\n"), ("silent", "")):
+            with self.subTest(definition=kind):
+                (agents / f"{kind}.md").write_text(f"---\nname: {kind}\ndescription: x\n{line}---\n\nWork.\n")
+                self.assertBlocks(agent(kind), *ROLE_LINES)
+        # A definition at user level (the config dir under HOME) counts too.
+        user_agents = self.home / ".claude" / "agents"
+        user_agents.mkdir(parents=True)
+        (user_agents / "user-type.md").write_text("---\nname: user-type\nmodel: haiku\n---\n")
+        self.assertAllows(agent("user-type"))
+        (user_agents / "user-inherit.md").write_text("---\nname: user-inherit\nmodel: inherit\n---\n")
+        self.assertBlocks(agent("user-inherit"), *ROLE_LINES)
+
 
 class ProdSshTest(HookCase):
     def setUp(self):
@@ -132,6 +159,72 @@ class ProdSshTest(HookCase):
         self.assertAllows(self.hook("prod-ssh", self.bash(f"ssh {PROD_HOST} true")))
         self.write_profile("repo_name: app\n")
         self.assertAllows(self.hook("prod-ssh", self.bash(f"ssh {PROD_HOST} true")))
+
+    def test_prod_ssh_allows_prod_write_like_prod_read(self):
+        # Every shape of a prod-read call that the hook lets through, it lets through for prod-write;
+        # an argument that reads like an ssh to the host does not make either a free-form ssh.
+        shapes = (
+            "{script} --probe probe.php",
+            "{script} --dry-run fix.php --folder .specs/features/x",
+            "{script} --apply fix.php --folder .specs/features/x",
+            "./{script} --dry-run fix.php",
+            "/srv/app/{script} --apply fix.php",
+            "cd /srv/app && {script} --dry-run fix.php",
+            "{script} --dry-run ssh " + PROD_HOST,
+        )
+        for shape in shapes:
+            for script in (".claude/harness/bin/prod-read", ".claude/harness/bin/prod-write"):
+                with self.subTest(command=shape.format(script=script)):
+                    self.assertAllows(self.hook("prod-ssh", self.bash(shape.format(script=script))))
+        # A look-alike name is not the script, and an ssh beside the script is still refused.
+        for command in (
+            f".claude/harness/bin/prod-writer ssh {PROD_HOST}",
+            f".claude/harness/bin/prod-write --apply fix.php; ssh {PROD_HOST} true",
+        ):
+            with self.subTest(blocked=command):
+                self.assertBlocks(self.hook("prod-ssh", self.bash(command)), ".claude/harness/bin/prod-read",
+                                  ".claude/harness/bin/prod-write")
+
+    def test_prod_ssh_ignores_a_heredoc_to_a_file_and_blocks_one_fed_to_a_shell(self):
+        body = f"Run this later:\nssh root@{PROD_HOST} 'docker ps'\nthen report.\n"
+        to_file = (
+            f"cat > notes.md <<EOF\n{body}EOF",
+            f"cat <<'EOF' > notes.md\n{body}EOF",
+            f"mkdir -p docs && cat >> docs/notes.md <<\"EOF\"\n{body}EOF\necho done",
+            f"tee notes.md <<-EOF\n\t{body}\tEOF",
+        )
+        # A quoted delimiter expands nothing: the body is text even when it spells a substitution.
+        substitution = f"now: $(ssh root@{PROD_HOST} uptime) and `ssh root@{PROD_HOST} uptime`\n"
+        to_file += (
+            f"cat > notes.md <<'EOF'\n{substitution}EOF",
+            f"cat > notes.md <<\"EOF\"\n{substitution}EOF",
+            f"cat > notes.md <<\\EOF\n{substitution}EOF",
+            f"cat > notes.md <<EOF\ntoday is $(date) and `whoami`\nEOF",
+        )
+        for command in to_file:
+            with self.subTest(allowed=command.splitlines()[0]):
+                self.assertAllows(self.hook("prod-ssh", self.bash(command)))
+        fed = (
+            # An unquoted delimiter: bash runs the `$(...)` and backtick spans of the body, whatever the target.
+            f"cat > notes.md <<EOF\nnow: $(ssh root@{PROD_HOST} uptime)\nEOF",
+            f"cat > notes.md <<EOF\nnow: `ssh root@{PROD_HOST} uptime`\nEOF",
+            f"cat > notes.md <<-EOF\n\tnow: $(echo a; ssh root@{PROD_HOST} uptime)\n\tEOF",
+            f"tee notes.md <<EOF\nnow: $(ssh root@{PROD_HOST} uptime)\nEOF",
+            # A process substitution as the target is a shell, not a file.
+            f"cat > >(bash) <<'EOF'\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat >>(bash) <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"tee >(sh) <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat > notes.md > >(bash) <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"bash <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"ssh {PROD_HOST} <<EOF\nuptime\nEOF",
+            f"sh <<'EOF'\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat <<EOF | bash\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat <<EOF\nssh root@{PROD_HOST} uptime\nEOF",
+            f"cat > notes.md <<EOF\nnotes\nEOF\nssh root@{PROD_HOST} uptime",
+        )
+        for command in fed:
+            with self.subTest(blocked=command.splitlines()[0]):
+                self.assertBlocks(self.hook("prod-ssh", self.bash(command)), ".claude/harness/bin/prod-read")
 
 
 class SuiteLockTest(HookCase):
@@ -271,6 +364,109 @@ class FailOpenTest(HookCase):
         for name in HOOKS:
             self.hook(name, self.bash("true"))
         self.assertEqual(sorted(p.name for p in self.hooks_dir.iterdir() if p.is_dir()), [])
+
+
+class HarnessAgeTest(HookCase):
+    """SessionStart hook: one line when the checkout's harness is older than the default branch's (D8)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_profile("repo_name: app\ndefault_branch: main\n")
+        self.origin = self.tmp / "origin.git"
+        self.git(self.tmp, "init", "-q", "--bare", str(self.origin))
+        self.seed = self.tmp / "seed"
+        self.seed.mkdir()
+        self.git(self.seed, "init", "-q", "-b", "main")
+        self.publish("v0.4.0")
+        self.git(self.repo, "init", "-q", "-b", "main")
+        self.git(self.repo, "remote", "add", "origin", str(self.origin))
+        self.git(self.repo, "fetch", "-q", "origin")
+
+    def lock(self, ref):
+        return json.dumps({"schema": 1, "source": "https://example.com/acme/harness.git", "ref": ref}, indent=2) + "\n"
+
+    def publish(self, ref):
+        """The default branch of the remote now carries a lock at `ref`."""
+        (self.seed / ".claude").mkdir(exist_ok=True)
+        (self.seed / ".claude" / "harness.lock").write_text(self.lock(ref))
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-q", "-m", f"chore(harness): sync core {ref}")
+        self.git(self.seed, "push", "-q", str(self.origin), "main")
+
+    def checkout_at(self, ref, repo=None):
+        (repo or self.repo).joinpath(".claude", "harness.lock").write_text(self.lock(ref))
+
+    def start(self, payload=None):
+        event = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup", "cwd": str(self.repo)}
+        return self.hook("harness-age", event if payload is None else payload)
+
+    def assertQuiet(self, proc):
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_harness_age_warns_only_when_the_lock_is_older(self):
+        # Older: one warning line naming both versions.
+        self.checkout_at("v0.3.0")
+        older = self.start()
+        self.assertEqual(older.returncode, 0, older.stdout + older.stderr)
+        lines = [line for line in older.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1, older.stdout)
+        self.assertIn("v0.3.0", lines[0])
+        self.assertIn("v0.4.0", lines[0])
+        self.assertIn("origin/main", lines[0])
+        self.assertEqual(older.stderr, "")
+        # Equal: nothing. Newer than the remote: nothing.
+        self.checkout_at("v0.4.0")
+        self.assertQuiet(self.start())
+        self.checkout_at("v0.10.0")
+        self.assertQuiet(self.start())
+
+        # No remote: nothing.
+        bare = self.tmp / "no-remote"
+        hooks = bare / ".claude" / "harness" / "hooks"
+        shutil.copytree(self.hooks_dir, hooks)
+        (bare / ".claude" / "harness" / "profile.yaml").write_text("repo_name: app\ndefault_branch: main\n")
+        self.git(bare, "init", "-q", "-b", "main")
+        self.checkout_at("v0.3.0", repo=bare)
+        alone = subprocess.run([str(hooks / "harness-age")], input="{}", text=True, capture_output=True,
+                               cwd=str(bare), env=self.env)
+        self.assertQuiet(alone)
+
+        # The hook reads the remote branch as last fetched and never fetches itself.
+        self.checkout_at("v0.4.0")
+        self.publish("v0.5.0")
+        self.assertQuiet(self.start())
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.assertIn("v0.5.0", self.start().stdout)
+
+        # With no default_branch in the profile, the remote's HEAD names the branch.
+        self.write_profile("repo_name: app\n")
+        self.git(self.repo, "remote", "set-head", "origin", "main")
+        self.assertIn("v0.5.0", self.start().stdout)
+
+        # Exit 0 on anything else: input that is not JSON, no lock, a lock that is not JSON, no profile.
+        self.assertEqual(self.start(payload="this is not json {").returncode, 0)
+        self.checkout_at("v0.5.0")
+        self.assertQuiet(self.start(payload="this is not json {"))
+        (self.repo / ".claude" / "harness.lock").write_text("not json\n")
+        self.assertQuiet(self.start())
+        (self.repo / ".claude" / "harness.lock").write_bytes(b"\xff\xfe not text")
+        self.assertQuiet(self.start())
+        self.assertEqual(self.start().stderr, "")
+        (self.repo / ".claude" / "harness.lock").unlink()
+        self.assertQuiet(self.start())
+        (self.repo / ".claude" / "harness" / "profile.yaml").unlink()
+        self.checkout_at("v0.3.0")
+        self.assertEqual(self.start().returncode, 0)
+        self.assertEqual(sorted(p.name for p in self.hooks_dir.iterdir() if p.is_dir()), [])
+
+        # Wired as a SessionStart hook of the core, through the project directory like the others.
+        core = json.loads((REPO_ROOT / "settings" / "hooks-core.json").read_text())
+        commands = [h["command"] for e in core["SessionStart"] for h in e["hooks"]]
+        self.assertEqual(commands, ['"$CLAUDE_PROJECT_DIR"/.claude/harness/hooks/harness-age'])
+        listed = subprocess.run(["git", "ls-files", "-s", "hooks/harness-age"], cwd=REPO_ROOT, capture_output=True,
+                                text=True, check=True).stdout.split()
+        self.assertEqual(listed[:1], ["100755"])
 
 
 if __name__ == "__main__":

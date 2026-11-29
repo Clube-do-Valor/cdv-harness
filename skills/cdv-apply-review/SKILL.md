@@ -27,6 +27,8 @@ Below, `profile.<key>` is a value from the profile. A key that is missing or `no
 
 **Typical rhythm:** the implementation happens in one session; the review (`cdv-code-review` or `cdv-pr-review`) runs in a **fresh session** (a reviewer without the implementer's context); then this skill runs back in the execution session (the same one that implemented) referencing the generated review directory (`<profile.pr_review_dir_prefix><TICKET>/` at the repo root) — that directory's most common destination is this skill, not the host's comment editor. Manual PR comments from a colleague or the host's automatic reviewer enter the same triage, pasted into the conversation.
 
+**In a `cdv-kickoff` run this skill is the one fixer.** After the build, one tlc review (`tlc-spec-lean`, Review phase) and one code review (`cdv-code-review`, bugs and regressions only) ran on the same commit. The run starts one fixer with both lists - the tlc review's `.specs/features/<feature>/review.md` and the code review's directory - and it triages and fixes both in one pass, under the steps below. The run has no developer at hand for Step 3: the fixer fixes what it verified as `real`, keeps a finding it disagrees with open with its one-line reason, and sends a finding that is a product decision back to the orchestrator unfixed. When the pass is committed, it writes the `**Fix pass:**` line (`done - <what it changed>`, or `done - no changes needed`) in the file that holds the `**Review:**` line. There is no second review: no review runs after the fixes, and what stays open goes to the pull request description.
+
 ## Operating principles
 
 - **Same branch, always.** Review fixes land on the reviewed branch — never a separate fix/refactor branch.

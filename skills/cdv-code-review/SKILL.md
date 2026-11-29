@@ -18,6 +18,8 @@ Generates grounded, paste-ready inline-comment files for a feature branch. Read-
 
 **Two destinations for the output — feeding `cdv-apply-review` is the common one.** The review directory (`<profile.pr_review_dir_prefix><TICKET>/` at the repo root; "the review directory" below) is most often consumed by `cdv-apply-review` (triage + fixes on the implementation branch); pasting the files as PR comments is optional. The typical rhythm for risky or large implementations: implement in one session → run this review in a **fresh session** (a reviewer without the implementer's context and biases) → back in the execution session (the same one that implemented), run `cdv-apply-review` referencing the generated directory.
 
+**In a `cdv-kickoff` run this is the code review of the one review pass.** After the build, one tlc review (`tlc-spec-lean`, Review phase) and one code review (this skill, bugs and regressions only) start together on the same commit, each in a fresh child. When both have reported, one fixer (`cdv-apply-review`) takes both lists in one pass. There is no second review: this skill does not run again on the fixes.
+
 ## Step 0 — Load the profile and the extension
 1. Read `.claude/harness/profile.yaml` and, when present, `.claude/harness/profile.local.yaml` (its keys win). If `profile.yaml` is missing, stop and say so: this skill needs the repository's cdv-harness profile, and it never guesses the values.
 2. Read `<profile.extension_dir>/cdv-code-review.md` when it exists. The extension only adds or restricts; where it and this skill differ, the extension wins for this repository.

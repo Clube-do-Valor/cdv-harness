@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -9,7 +11,9 @@ from helpers import (
     DENY_V2,
     HOUSE_V1,
     HOUSE_V2,
+    REPO_ROOT,
     HarnessTestCase,
+    core_v1,
     is_executable,
     sha256_file,
 )
@@ -443,6 +447,82 @@ class SyncTest(HarnessTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("uncommitted changes", result.stderr)
         self.assertEqual(self.git(repo, "branch", "--list", "chore/*").stdout.strip(), "")
+
+
+# The members of the bytecode check: the core folders whose Python scripts are vendored, and the
+# entry points among them that take --help. A skill folder lands at `.claude/<folder>`; `bin/` lands
+# at `.claude/harness/bin/` (VENDORED_AT). Scripts with no `.py` suffix are named in SCRIPT_NAMES.
+BYTECODE_MEMBERS = {
+    "kickoff": ("skills/cdv-kickoff/scripts", ["run_status.py", "brief.py", "propose_profile.py", "run_profile.py"]),
+    "tlc-spec-lean": ("skills/tlc-spec-lean/scripts", ["check_commit.py", "validate_plan.py"]),
+    "qa": ("skills/cdv-qa/scripts", ["qa_manifest.py", "qa_report.py", "qa_gallery.py"]),
+    "notion-ticket": ("skills/cdv-notion-ticket/scripts", ["card_contract.py"]),
+    "bb": ("skills/cdv-open-pr/scripts", ["bb"]),
+    "rollout": ("skills/cdv-rollout/scripts", ["after_pr.py"]),
+    "prod-write": ("bin", ["prod-write"]),
+}
+VENDORED_AT = {"bin": "harness/bin"}
+SCRIPT_NAMES = {"bb", "prod-read", "prod-write"}
+IMPORT_BY_PATH = (
+    "import importlib.machinery, importlib.util, sys\n"
+    "path = sys.argv[1]\n"
+    "sys.path.insert(0, path.rsplit('/', 1)[0])\n"
+    "loader = importlib.machinery.SourceFileLoader('vendored_under_test', path)\n"
+    "module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))\n"
+    "loader.exec_module(module)\n"
+)
+
+
+class VendoredBytecodeTest(HarnessTestCase):
+    def core_with_the_real_scripts(self):
+        files = dict(core_v1())
+        files["settings/env-core.json"] = (REPO_ROOT / "settings" / "env-core.json").read_text()
+        for folder, _entries in BYTECODE_MEMBERS.values():
+            for path in sorted((REPO_ROOT / folder).iterdir()):
+                if path.is_file() and (path.suffix in (".py", ".json") or path.name in SCRIPT_NAMES):
+                    files[f"{folder}/{path.name}"] = (path.read_text(), bool(path.stat().st_mode & 0o111))
+        core = self.tmp / "core"
+        core.mkdir()
+        self.git(core, "init", "-q", "-b", "main")
+        self.commit_core(core, files, message="feat: real scripts", tag="v0.1.0")
+        return core
+
+    def test_vendored_scripts_leave_no_bytecode_cache(self):
+        core = self.core_with_the_real_scripts()
+        repo = self.make_consumer()
+        result = self.sync(repo, core, "v0.1.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = json.loads((repo / ".claude/settings.json").read_text())
+        self.assertEqual(settings["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+        self.assertEqual(self.read_lock(repo)["env"], {"PYTHONDONTWRITEBYTECODE": "1"})
+
+        # A session's tool calls run with the settings' `env` over the machine's environment; the
+        # machine itself sets nothing that would hide a cache.
+        env = {k: v for k, v in self.env.items() if not k.startswith("PYTHON")}
+        env.update(settings["env"])
+        for member, (folder, entries) in BYTECODE_MEMBERS.items():
+            scripts = repo / ".claude" / VENDORED_AT.get(folder, folder)
+            targets = sorted(p for p in scripts.iterdir() if p.suffix == ".py" or p.name in SCRIPT_NAMES)
+            self.assertTrue(targets, member)
+            for name in entries:
+                proc = subprocess.run([sys.executable, str(scripts / name), "--help"], cwd=str(repo), env=env,
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, f"{member} {name}: {proc.stderr}")
+            for path in targets:  # imported by path, the way a caller loads a sibling or the client
+                proc = subprocess.run([sys.executable, "-c", IMPORT_BY_PATH, str(path)], cwd=str(repo), env=env,
+                                      capture_output=True, text=True, timeout=60)
+                self.assertEqual(proc.returncode, 0, f"{member} {path.name}: {proc.stderr}")
+            with self.subTest(member=member):
+                caches = sorted(str(p.relative_to(repo)) for p in (repo / ".claude").rglob("__pycache__"))
+                self.assertEqual(caches, [])
+
+        # A variable the core drops leaves with the next sync; the repository's own stay.
+        settings["env"]["OWN_SETTING"] = "kept"
+        (repo / ".claude/settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+        self.commit_all(repo)
+        self.commit_core(core, {"settings/env-core.json": "{}\n"}, message="fix: no env", tag="v0.1.1")
+        self.assertEqual(self.sync(repo, core, "v0.1.1").returncode, 0)
+        self.assertEqual(json.loads((repo / ".claude/settings.json").read_text())["env"], {"OWN_SETTING": "kept"})
 
 
 if __name__ == "__main__":

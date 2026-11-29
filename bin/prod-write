@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""Write production through the same hop as prod-read: a dry run first, then the approved snippet once.
+
+    prod-write --dry-run <snippet>   run the snippet inside a transaction that is rolled back, and
+                                     record the approval file with its sha256 and its numbers
+    prod-write --apply <snippet>     run the approved snippet for real, once; it commits only when
+                                     its numbers match the dry run's
+    (each also takes --folder <work folder>, default the machine's state folder, and --root <repo>,
+    default the current directory)
+
+Vendored to `.claude/harness/bin/prod-write` by `harness sync`, beside `prod-read`, whose profile
+keys and SSH hop it uses: `ssh <prod_ssh_target>`, `docker exec` into `<prod_app_container>` as
+`<prod_exec_user>`, `php artisan tinker --execute`, output cut at `prod_row_cap` lines, the call
+stopped after `prod_timeout_seconds`, one line per call in `prod_log` (UTC time, mode, sha256 of
+the snippet, exit code - never the output).
+
+The snippet is PHP for the application's REPL (no `<?php`, no `use` lines), written in the work
+folder. It reports what it changed with `prod_write_number('<name>', <integer>)` (the rows
+updated, deleted, created...): those numbers are what the real run is checked against, and a dry
+run that reports none is refused. `$prod_write_dry_run` is `true` during the dry run and `false`
+during the apply.
+
+The approval (one-way door): `<folder>/prod-write/<sha256 of the snippet>.json` holding
+`{sha256, dry_run_output, numbers, approved_at}`, where `<folder>` is `--folder` (the run's work
+folder) or `$XDG_STATE_HOME/cdv-harness` (default `~/.local/state/cdv-harness`). `--apply` looks
+the approval up by the sha256 of the file it is given, so a snippet changed by one byte has none.
+An approval allows exactly one apply: the apply moves it to `prod-write/applied/` before it runs
+and writes the run's result there, so a second apply finds nothing; a new dry run gives a new one.
+
+The apply runs the snippet inside a transaction too. After the snippet, on the host, the numbers it
+reported are compared with the dry run's: equal -> `DB::commit()`; different, or the snippet
+failed -> `DB::rollBack()`. The dry run's numbers and this run's are both printed.
+
+Refused (exit 3) before anything runs - the rules, checked on the snippet's text:
+- while the away flag (`harness away`) is on, or cannot be read: nothing runs, dry run included;
+- effects outside the database that a rollback does not undo - HTTP, queue dispatch (jobs, events,
+  broadcasts, console commands), mail, notification, files, cache or another store (see
+  OUTSIDE_EFFECTS) - unless the snippet has a dry mode of its own: its code (not a comment or a
+  string) reads `$prod_write_dry_run` and skips the outside call while it is true;
+- an Eloquent model write (`->update(`, `->save(`, `::create(`, `->delete(`...), whose events and
+  observers send mail, notifications and jobs that a rollback does not undo, unless the writes are
+  `DB::table(...)` query-builder statements, `saveQuietly`/`updateQuietly`/`deleteQuietly`, inside
+  `Model::withoutEvents(...)`, or the snippet has a dry mode of its own (see MODEL_WRITE);
+- what a dry run cannot roll back at all: transaction control, a schema change (it commits by
+  itself), `exit` or `die`, another database connection (`DB::connection(`, `Model::on(`: the
+  transaction covers the default connection only), an assignment to `$prod_write_dry_run`
+  (see NOT_ROLLED_BACK);
+- `--apply` with no approval for this exact snippet, or with an approval already used.
+
+Exit 0 done (dry run recorded, or apply committed with the dry run's numbers), 2 a profile key or
+an argument missing, 3 refused (nothing ran), 4 the host run failed or its result differs from the
+dry run (the apply then rolled back: nothing committed).
+"""
+
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import importlib.machinery  # noqa: E402
+import importlib.util  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+
+
+def _load_prod_read():
+    """prod-read sits beside this script in the core (`bin/`) and in a consumer (`.claude/harness/bin/`)."""
+    loader = importlib.machinery.SourceFileLoader("prod_read", str(HERE / "prod-read"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+pr = _load_prod_read()
+
+# The away check is the kickoff's (`run_common.away_until`): core `bin/` -> root, consumer
+# `.claude/harness/bin/` -> `.claude/`.
+for _base in (HERE.parent, HERE.parent.parent):
+    _scripts = _base / "skills" / "cdv-kickoff" / "scripts"
+    if (_scripts / "run_common.py").is_file():
+        sys.path.insert(0, str(_scripts))
+        break
+try:
+    from run_common import ScriptError, away_until, state_dir  # noqa: E402
+except ImportError:  # no kickoff beside this copy: the away flag cannot be read, so nothing runs
+    ScriptError = away_until = state_dir = None
+
+OK, MISSING, REFUSED, FAILED = 0, 2, 3, 4
+MODES = ("--dry-run", "--apply")
+NUMBER_RE = re.compile(r"NUMBER ([A-Za-z0-9_.:-]+)=(-?[0-9]+)\s*$")
+DRY_FLAG = "$prod_write_dry_run"
+
+# Effects outside the database: a rollback does not undo them. A snippet that matches one of these
+# is refused unless it reads `$prod_write_dry_run` (its own dry mode). Bare function names are not
+# matched after `$`, `->` or `::`, so `$event(...)` or `$date->copy()` are not calls of `event()` or `copy()`.
+_FN = r"(?<![\w$>:])"
+OUTSIDE_EFFECTS = [
+    ("HTTP", re.compile(
+        r"\bHttp::|GuzzleHttp\\|" + _FN + r"(?:curl_[a-z_]+|fsockopen|stream_socket_client)\s*\(|['\"]https?://")),
+    ("queue dispatch", re.compile(
+        r"\b(?:Queue|Bus|Event|Broadcast)::|::dispatch\w*\s*\(|->dispatch\w*\s*\(|->broadcast\w*\s*\(|"
+        r"\bArtisan::(?:call|queue)\s*\(|"
+        + _FN + r"(?:dispatch(?:_sync|_now)?|event|broadcast)\s*\(")),
+    ("mail", re.compile(r"\bMail::|\bMailable\b|->mailer\s*\(|" + _FN + r"mail\s*\(")),
+    ("notification", re.compile(r"\bNotification::|->notify(?:Now)?\s*\(|\bNotifications?\\")),
+    ("files, cache or another store", re.compile(
+        r"\b(?:Storage|Cache|Redis|File)::|" + _FN + r"(?:file_put_contents|unlink|rename|fwrite|mkdir|rmdir|copy)\s*\(")),
+]
+
+# What a dry run cannot roll back, with or without a dry mode.
+NOT_ROLLED_BACK = [
+    ("transaction control (prod-write opens and closes the transaction)", re.compile(
+        r"(?i)\b(?:beginTransaction|commit|rollBack|savepoint)\b|\bDB::transaction\s*\(|\bstart\s+transaction\b")),
+    ("a schema change (it commits by itself)", re.compile(
+        r"\bSchema::|->truncate\s*\(|(?i:\b(?:create|alter|drop|truncate|rename)\s+(?:table|index|database|schema|view)\b)")),
+    ("exit or die (the transaction would be left open)", re.compile(_FN + r"(?:exit|die)\b\s*[(;]")),
+    ("another database connection (the transaction covers the default connection only)", re.compile(
+        r"\bDB::(?:connection|reconnect|purge|disconnect|setDefaultConnection|usingConnection)\s*\(|"
+        r"::(?:on|onWriteConnection)\s*\(|->(?:connection|setConnection|onWriteConnection)\s*\(")),
+]
+
+# An Eloquent write fires the model's events and observers, which mail, notify, broadcast and queue
+# jobs, and a rollback takes none of that back. The query builder (`DB::table(...)->update(...)`)
+# fires none. `saveQuietly`, `updateQuietly` and `deleteQuietly` do not match this pattern.
+MODEL_WRITE = re.compile(
+    r"(?:->|::)(?:update|save|delete|forceDelete|restore|push|touch|increment|decrement|updateOrCreate|"
+    r"firstOrCreate|create|forceCreate|insert|insertOrIgnore|insertGetId|upsert|updateOrInsert|destroy)\s*\(")
+BUILDER_STATEMENT = re.compile(
+    r"^\s*(?:return\s+|\$\w+\s*=\s*)?DB::(?:table|update|insert|delete|statement|affectingStatement)\s*\(")
+WITHOUT_EVENTS = re.compile(r"::withoutEvents\s*\(")
+READS_FLAG = re.compile(r"\$prod_write_dry_run\b(?!\s*=[^=])")
+ASSIGNS_FLAG = re.compile(r"\$prod_write_dry_run\s*=(?!=)")
+
+
+class Stop(pr.Stop):
+    pass
+
+
+def now_z():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# -- arguments ---------------------------------------------------------------------------------
+
+
+def parse_args(argv):
+    mode, snippet, folder, rest = None, None, None, list(argv)
+    while rest:
+        arg = rest.pop(0)
+        if arg in ("-h", "--help"):
+            print(__doc__)
+            raise SystemExit(OK)
+        name, sep, inline = arg.partition("=")
+        if name == "--folder":
+            folder = inline if sep else (rest.pop(0) if rest else "")
+            if not folder:
+                raise Stop("--folder needs a value", MISSING)
+            continue
+        if name not in MODES:
+            raise Stop(f"`{arg}` is not a mode of this script: one of {', '.join(MODES)}", REFUSED)
+        if mode:
+            raise Stop("one mode per call: --dry-run or --apply", REFUSED)
+        mode = name
+        snippet = inline if sep else (rest.pop(0) if rest else "")
+        if not snippet:
+            raise Stop(f"{name} needs the snippet file", MISSING)
+    if not mode:
+        raise Stop(f"name a mode: one of {', '.join(MODES)}", MISSING)
+    return mode, snippet, folder
+
+
+def required(values, key, pattern=pr.NAME_RE):
+    value = pr.setting(values, key)
+    if not value:
+        raise Stop(f"`{key}` is missing or `none` in the repository profile: no production write from here", MISSING)
+    if pattern and not pattern.match(value):
+        raise Stop(f"`{key}` holds `{value}`, which is not a plain name", MISSING)
+    return value
+
+
+def approvals_dir(folder):
+    if folder:
+        return Path(os.path.expanduser(folder)) / "prod-write"
+    return state_dir() / "prod-write"
+
+
+# -- the refusals ------------------------------------------------------------------------------
+
+
+def refuse_while_away():
+    if away_until is None:
+        raise Stop("the away check (cdv-kickoff's run_common.py) is not beside this copy: nothing runs", REFUSED)
+    try:
+        until = away_until()
+    except ScriptError as error:
+        raise Stop(f"the away flag cannot be read ({error}): taken as away, nothing runs", REFUSED) from None
+    if until is not None:
+        raise Stop(
+            f"the developer is away until {until.strftime('%Y-%m-%dT%H:%M:%SZ')} (`harness away`): "
+            "nothing runs in production while away",
+            REFUSED,
+        )
+
+
+def php_code_only(code):
+    """The snippet without its comments and with the inside of its strings emptied: what is left is
+    code, so a word in a comment or a string is not taken for a read of `$prod_write_dry_run`."""
+    out, i, n = [], 0, len(code)
+    while i < n:
+        char = code[i]
+        if code.startswith("//", i) or (char == "#" and not code.startswith("#[", i)):
+            end = code.find("\n", i)
+            i = n if end < 0 else end
+        elif code.startswith("/*", i):
+            end = code.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+        elif char in "'\"":
+            j = i + 1
+            while j < n and code[j] != char:
+                j += 2 if code[j] == "\\" else 1
+            out.append(char + char)
+            i = j + 1
+        else:
+            out.append(char)
+            i += 1
+    return "".join(out)
+
+
+def model_writes(clean):
+    """The Eloquent write calls of the code (comments and strings already cut): every statement that is
+    not one `DB::table(...)` query-builder write. Statements are cut at `;`, `{` and `}`."""
+    found = []
+    for statement in re.split(r"[;{}]", clean):
+        calls = MODEL_WRITE.findall(statement)
+        if calls and not (len(calls) == 1 and BUILDER_STATEMENT.match(statement)):
+            found.append(calls[0].strip())
+    return found
+
+
+def refuse_what_cannot_be_rolled_back(code):
+    for what, pattern in NOT_ROLLED_BACK:
+        match = pattern.search(code)
+        if match:
+            raise Stop(f"the snippet holds {what}: `{match.group(0).strip()}` - a dry run cannot roll it back", REFUSED)
+    clean = php_code_only(code)
+    if ASSIGNS_FLAG.search(clean):
+        raise Stop(f"the snippet assigns `{DRY_FLAG}`: it is set by this script and only read by the snippet", REFUSED)
+    if READS_FLAG.search(clean):
+        return
+    found = [(kind, pattern.search(code)) for kind, pattern in OUTSIDE_EFFECTS]
+    found = [(kind, match.group(0).strip()) for kind, match in found if match]
+    if found:
+        kinds = "; ".join(f"{kind} (`{text}`)" for kind, text in found)
+        raise Stop(
+            f"the snippet has effects outside the database that a rollback does not undo: {kinds}. "
+            f"Give it a dry mode of its own (skip the call while `{DRY_FLAG}` is true), or hand the step to the developer",
+            REFUSED,
+        )
+    writes = [] if WITHOUT_EVENTS.search(clean) else model_writes(clean)
+    if writes:
+        raise Stop(
+            f"the snippet writes through an Eloquent model (`{writes[0]}`): the model's events and observers - "
+            "mail, notifications, broadcasts, queued jobs - run in the dry run and a rollback does not undo them. "
+            "Write with `DB::table(...)`, use `saveQuietly`/`updateQuietly`/`deleteQuietly`, run the writes inside "
+            f"`Model::withoutEvents(...)`, give the snippet a dry mode of its own (read `{DRY_FLAG}`), "
+            "or hand the step to the developer",
+            REFUSED,
+        )
+
+
+def load_approval(directory, digest):
+    path = directory / f"{digest}.json"
+    if not path.is_file():
+        others = sorted(p.stem for p in directory.glob("*.json")) if directory.is_dir() else []
+        hint = (
+            f" The approval in {directory} is for {', '.join(others)}: the snippet changed since its dry run."
+            if others
+            else ""
+        )
+        raise Stop(
+            f"no approval for this snippet (sha256 {digest}) in {directory}: run `prod-write --dry-run` "
+            f"and ask the PRODUCTION question first, or it was already applied once.{hint}",
+            REFUSED,
+        )
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Stop(f"approval {path} cannot be read: {error}", REFUSED) from None
+    numbers = record.get("numbers") if isinstance(record, dict) else None
+    if (
+        record.get("sha256") != digest
+        or not isinstance(numbers, dict)
+        or not numbers
+        or not all(isinstance(v, int) and not isinstance(v, bool) for v in numbers.values())
+    ):
+        raise Stop(f"approval {path} does not hold this snippet's sha256 and its numbers", REFUSED)
+    return path, record
+
+
+def use_approval(path, digest):
+    """Move the approval out of reach before anything runs: one approval, one apply."""
+    used = path.parent / "applied" / f"{digest}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}.json"
+    used.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(path, used)
+    except FileNotFoundError:
+        raise Stop(f"the approval for {digest} was already used", REFUSED) from None
+    return used
+
+
+# -- the text sent -----------------------------------------------------------------------------
+
+
+def wrap(code, nonce, expected=None):
+    """The snippet inside a transaction. With `expected` (the apply) it commits only when the
+    numbers it reported equal the dry run's; without (the dry run) it always rolls back."""
+    end = f"PROD-WRITE {nonce} END "
+    lines = [
+        "function prod_write_number($name, $value) {",
+        "    if (! is_string($name) || ! preg_match('/^[A-Za-z0-9_.:-]+$/', $name)) {",
+        "        throw new \\InvalidArgumentException('prod_write_number: the name is a plain word');",
+        "    }",
+        "    $GLOBALS['prod_write_numbers'][$name] = (int) $value;",
+        "    echo 'NUMBER ', $name, '=', (int) $value, PHP_EOL;",
+        "}",
+        "$GLOBALS['prod_write_numbers'] = [];",
+        f"{DRY_FLAG} = {'true' if expected is None else 'false'};",
+        "$prod_write_state = 'error';",
+    ]
+    if expected is not None:
+        lines.append(f"$prod_write_expected = json_decode({pr.php(json.dumps(expected, sort_keys=True))}, true);")
+    lines += ["DB::beginTransaction();", "try {", code.rstrip("\n")]
+    if expected is None:
+        lines += [
+            "    $prod_write_state = 'ok';",
+            "} finally {",
+            "    DB::rollBack();",
+            f"    echo PHP_EOL, '{end}', $prod_write_state, ' rolled-back', PHP_EOL;",
+            "}",
+        ]
+    else:
+        lines += [
+            "    $prod_write_got = $GLOBALS['prod_write_numbers'];",
+            "    ksort($prod_write_got);",
+            "    ksort($prod_write_expected);",
+            "    $prod_write_state = $prod_write_got === $prod_write_expected ? 'ok' : 'differs';",
+            "} finally {",
+            "    if ($prod_write_state === 'ok') {",
+            "        DB::commit();",
+            f"        echo PHP_EOL, '{end}ok committed', PHP_EOL;",
+            "    } else {",
+            "        DB::rollBack();",
+            f"        echo PHP_EOL, '{end}', $prod_write_state, ' rolled-back', PHP_EOL;",
+            "    }",
+            "}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def read_output(out, nonce):
+    """(the output without the closing line, the numbers reported, the closing state or None)."""
+    end = re.compile(rf"^PROD-WRITE {nonce} END (ok|differs|error) (committed|rolled-back)\s*$")
+    kept, numbers, state = [], {}, None
+    for line in out.splitlines():
+        match = end.match(line)
+        if match:
+            state = match.groups()
+            continue
+        number = NUMBER_RE.search(line)
+        if number:
+            numbers[number.group(1)] = int(number.group(2))
+        kept.append(line)
+    while kept and not kept[-1].strip():
+        kept.pop()
+    return kept, numbers, state
+
+
+def show(numbers):
+    return ", ".join(f"{name}={value}" for name, value in sorted(numbers.items())) or "(none)"
+
+
+def capped(lines, cap):
+    if len(lines) <= cap:
+        return lines
+    return lines[:cap] + [f"... {len(lines) - cap} more lines cut (prod_row_cap {cap})"]
+
+
+# -- the two modes -----------------------------------------------------------------------------
+
+
+def dry_run(target, command, code, digest, directory, cap, timeout):
+    nonce = secrets.token_hex(8)
+    returncode, out, err = pr.run_ssh(target, command, wrap(code, nonce), timeout)
+    lines, numbers, state = read_output(out, nonce)
+    lines = capped(lines, cap)
+    for line in lines:
+        print(line)
+    if err.strip():
+        sys.stderr.write("\n".join(err.splitlines()[:cap]) + "\n")
+    if state != ("ok", "rolled-back") or returncode != 0:
+        why = "the snippet failed" if state and state[0] == "error" else f"ssh exited {returncode}, no closing line"
+        raise Stop(f"the dry run did not end well ({why}): rolled back, no approval recorded", FAILED)
+    if not numbers:
+        raise Stop(
+            "the snippet reports no number (`prod_write_number('<name>', <integer>)`): nothing to check "
+            "the real run against, no approval recorded",
+            REFUSED,
+        )
+    directory.mkdir(parents=True, exist_ok=True)
+    record = {"sha256": digest, "dry_run_output": "\n".join(lines), "numbers": numbers, "approved_at": now_z()}
+    path = directory / f"{digest}.json"
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    print(f"dry run: {show(numbers)} - rolled back, nothing changed")
+    print(f"approval recorded: {path} (sha256 {digest}); `--apply` runs this exact file once")
+
+
+def apply(target, command, code, digest, directory, cap, timeout):
+    path, record = load_approval(directory, digest)
+    expected = record["numbers"]
+    used = use_approval(path, digest)
+    nonce = secrets.token_hex(8)
+    result = {"result": "unknown", "applied_at": now_z()}
+    try:
+        returncode, out, err = pr.run_ssh(target, command, wrap(code, nonce, expected), timeout)
+    except pr.Stop as stop:
+        result["error"] = str(stop)
+        record_use(used, record, result)
+        raise Stop(f"{stop} - whether it committed is unknown: read production with prod-read", FAILED) from None
+    lines, numbers, state = read_output(out, nonce)
+    for line in capped(lines, cap):
+        print(line)
+    if err.strip():
+        sys.stderr.write("\n".join(err.splitlines()[:cap]) + "\n")
+    print(f"dry run:  {show(expected)}")
+    print(f"this run: {show(numbers)}")
+    committed = state == ("ok", "committed")
+    result.update(
+        result="committed" if committed else ("rolled back" if state else "unknown"),
+        apply_output="\n".join(capped(lines, cap)),
+        numbers=numbers,
+        exit=returncode,
+    )
+    record_use(used, record, result)
+    if committed and numbers == expected:
+        print("committed: the result matches the dry run")
+        return
+    if committed:
+        raise Stop("COMMITTED, but the numbers read here differ from the dry run's: check production with prod-read", FAILED)
+    if state and state[0] == "differs":
+        raise Stop("the result differs from the dry run: rolled back, nothing committed", FAILED)
+    if state:
+        raise Stop("the snippet failed: rolled back, nothing committed", FAILED)
+    raise Stop(f"ssh exited {returncode} with no closing line: whether it committed is unknown, read production with prod-read", FAILED)
+
+
+def record_use(used, record, result):
+    data = dict(record, **result)
+    used.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def main(argv=None):
+    root, argv = pr.split_root(sys.argv[1:] if argv is None else argv)
+    values = pr.load_profile(root)
+    log = pr.setting(values, "prod_log")
+    mode, digest = "none", hashlib.sha256(b"").hexdigest()
+    try:
+        mode, snippet, folder = parse_args(argv)
+        mode = mode.lstrip("-")
+        if not log:
+            raise Stop("`prod_log` is missing or `none` in the repository profile: every production write is logged", MISSING)
+        target = required(values, "prod_ssh_target")
+        user = required(values, "prod_exec_user")
+        container = required(values, "prod_app_container", pr.CONTAINER_RE)
+        cap = pr.number(values, "prod_row_cap", pr.DEFAULT_ROW_CAP)
+        timeout = pr.number(values, "prod_timeout_seconds", pr.DEFAULT_TIMEOUT)
+        path = Path(snippet)
+        path = path if path.is_absolute() else Path(root) / path
+        if not path.is_file():
+            raise Stop(f"no snippet file at {snippet}", MISSING)
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        text = raw.decode("utf-8")
+        if not text.strip():
+            raise Stop(f"the snippet {snippet} is empty", MISSING)
+        refuse_while_away()
+        refuse_what_cannot_be_rolled_back(text)
+        directory = approvals_dir(folder)
+        command = pr.remote_command(user, container)
+        if mode == "dry-run":
+            dry_run(target, command, text, digest, directory, cap, timeout)
+        else:
+            apply(target, command, text, digest, directory, cap, timeout)
+        code = OK
+    except pr.Stop as stop:
+        print(f"prod-write: {stop}", file=sys.stderr)
+        code = stop.code
+        if mode == "none" and code == REFUSED:
+            mode = "refused"
+    if log:
+        pr.log_line(log, mode, digest, code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

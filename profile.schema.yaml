@@ -69,6 +69,20 @@ variables:
     type: string
     required: true
     description: Command that opens and updates pull requests (`gh`, or the path of the bundled Bitbucket client).
+  pr_reviewers:
+    type: enum
+    values: [default, none]
+    required: false
+    description: Reviewers of a new pull request; default `default` - the repository's default reviewers minus the author; `none` opens it with no reviewer (`bb pr create --no-reviewers`, no `gh pr create --reviewer`).
+  rollout_tag_pattern:
+    type: string
+    required: false
+    description: Shape of the version tag `cdv-rollout` pushes after a merge-and-deploy merge, with `X.Y.Z` for the numbers (`vX.Y.Z`, `X.Y.Z`); default `none` - the run stops at the merge and says so, and the tag is the developer's.
+  rollout_tag_bump:
+    type: enum
+    values: [conventional, patch, minor, major]
+    required: false
+    description: How the next tag's number grows from the last tag of `rollout_tag_pattern`; default `conventional` - a breaking change (`!` or `BREAKING CHANGE`) bumps the major, a `feat` the minor, anything else the patch.
   pr_review_dir_prefix:
     type: string
     required: false
@@ -285,7 +299,7 @@ variables:
   role_verifier:
     type: string
     required: false
-    description: Role of the Verifier child (never the builder).
+    description: Role of the child that runs the tlc review (`tlc-spec-lean`, Review phase; never the builder).
   role_reviewer:
     type: string
     required: false
@@ -309,7 +323,19 @@ variables:
   delegate_tool:
     type: string
     required: false
-    description: Name of the host tool that starts a child on another account or model (for example an MCP tool `mcp__<server>__<tool>`); `none` runs each child as a native subagent on the role's model.
+    description: Name of the host tool that starts a child on another account or model (for example a tool of an MCP server), set per machine in the local profile file; default `none` - each child runs as a native subagent on the role's model.
+  restart_tool:
+    type: string
+    required: false
+    description: Name of the host tool the orchestrator of a kickoff run restarts its own thread with, with a fresh context, at each stage boundary, set per machine in the local profile file; default `none` - the orchestrator goes on with the next stage in the same session and says so in its status line.
+  worktree_tool:
+    type: string
+    required: false
+    description: Name of the host tool that moves a kickoff run into a new thread working in the run's fresh worktree, set per machine in the local profile file; default `none` - the worktree is cut from the current thread and the run stays there.
+  wait_tool:
+    type: string
+    required: false
+    description: Name of the host tool a session waits on a long-running process with (one per process, re-armed when it expires), set per machine in the local profile file; default `none` - the process runs in the background and the session reads its output when woken.
 
   # Production reads (cdv-prod, .claude/harness/bin/prod-read and the prod-ssh hook)
   prod_ssh_target:
@@ -355,10 +381,18 @@ variables:
 
   # Browser QA (cdv-qa). The card statuses are the names map of the card contract
   # (skills/cdv-notion-ticket/scripts/card-contract.json), not profile keys.
-  qa_side_stack_script:
+  qa_stack_script:
     type: string
     required: false
     description: Script that starts the application for a worktree beside the main one and prints its address and a login link; `none` when absent.
+  worktree_setup_script:
+    type: string
+    required: false
+    description: Script that starts a run's worktree in one step - fetches the default branch, cuts the new branch given as its argument from it in a new worktree and prepares it (dependencies, environment file, local profile) - and prints the worktree's path on its last line; default `none` - the kickoff runs `git fetch` and `git worktree add` itself.
+  qa_browser_cmd:
+    type: string
+    required: false
+    description: The repository's command that drives a browser with no window (headless) for the QA, at 1440×900; the core ships no browser; default `none` - the QA drives the host's browser tools at that size.
   qa_test_marker:
     type: string
     required: false
