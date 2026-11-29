@@ -13,7 +13,9 @@ repository profile (`pr_cli`, `default_branch`, `rollout_tag_pattern`, `rollout_
   (`<pr_cli> pr merge <N>`, or `gh pr merge <N>`), stop.
 - `merge-and-deploy`: wait, merge, push the annotated version tag of `rollout_tag_pattern` and
   `rollout_tag_bump` on the merge commit, then hand over to the production steps of `cdv-rollout`.
-  With no `rollout_tag_pattern` the run stops at the merge and says so.
+  With no `rollout_tag_pattern` the run stops at the merge and says so. Under `conventional`, a
+  range with a breaking change (a major bump) also stops at the merge, no tag pushed: a major is
+  the developer's decision.
 
 The last line printed is always `next: ...`: where the run goes from here.
 Exit 0 done (the `next:` line says what follows), 1 the pipeline is red, the merge or the tag was
@@ -24,7 +26,8 @@ refused (nothing after that step ran), 2 bad input (no run profile, no `pr_cli`,
 `next-tag` prints the tag that would follow the last tag of the pattern reachable from `--ref`
 (default `HEAD`): `conventional` bumps the major on a breaking change (`type!:` or `BREAKING
 CHANGE`), the minor on a `feat`, the patch otherwise; `patch`, `minor` and `major` always bump that
-number. The pattern and the bump default to the repository profile's.
+number. The pattern and the bump default to the repository profile's. `next-tag` only prints:
+the stop at a major bump belongs to `run`.
 """
 
 import argparse
@@ -110,6 +113,11 @@ def bump_of(root, last, ref, bump):
 
 
 def next_tag(root, ref, pattern, bump):
+    return next_tag_and_kind(root, ref, pattern, bump)[0]
+
+
+def next_tag_and_kind(root, ref, pattern, bump):
+    """(the next tag, the bump it makes: `major`, `minor` or `patch`)."""
     regex, prefix, suffix = tag_shape(pattern)
     check_bump(bump)
     try:
@@ -127,7 +135,7 @@ def next_tag(root, ref, pattern, bump):
         numbers = (major, minor + 1, 0)
     else:
         numbers = (major, minor, patch + 1)
-    return prefix + ".".join(str(n) for n in numbers) + suffix
+    return prefix + ".".join(str(n) for n in numbers) + suffix, kind
 
 
 def cmd_next_tag(args):
@@ -241,7 +249,13 @@ def cmd_run(args):
             ["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=str(root), capture_output=True
         ).returncode == 0 else f"origin/{default}"
         target = git(root, "rev-parse", f"{target}^{{commit}}")
-        tag = next_tag(root, target, pattern, bump)
+        tag, kind = next_tag_and_kind(root, target, pattern, bump)
+        if bump == "conventional" and kind == "major":
+            # A major bump is the developer's decision, never an unattended push (the plan fixes
+            # minor on a `feat` and patch otherwise); `rollout_tag_bump: major` is his own choice.
+            say(f"next: stop at the merge - a breaking change makes this a major bump ({tag}), which is the "
+                "developer's decision: no tag was pushed and no production step runs; ask the developer, then push the tag by hand")
+            return OK
         git(root, "tag", "-a", tag, "-m", f"release {tag}", target)
         git(root, "push", "-q", "origin", f"refs/tags/{tag}")
     except (StepFailed, ScriptError) as exc:

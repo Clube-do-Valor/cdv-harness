@@ -455,15 +455,39 @@ class AfterPrTest(AfterPrCase):
         proc = self.after_pr(repo, "next-tag", "--pattern", "X.Y.Z", "--bump", "minor")
         self.assertEqual(proc.stdout.strip(), "1.5.0")
 
-        # A breaking change bumps the major; a pattern with no X.Y.Z or an unknown bump exits 2.
+        # The plan fixes minor on a `feat` and patch otherwise. `next-tag` only prints what a breaking
+        # change would make (the major); `run` never pushes it under `conventional` (below).
         (repo / "break.txt").write_text("x\n")
         self.git(repo, "add", ".")
         self.git(repo, "commit", "-q", "-m", "feat(export)!: drop the XLS export")
         proc = self.after_pr(repo, "next-tag", "--pattern", "X.Y.Z")
         self.assertEqual(proc.stdout.strip(), "2.0.0")
+        # A pattern with no X.Y.Z or an unknown bump exits 2.
         for bad in (["--pattern", "release"], ["--pattern", "X.Y.Z", "--bump", "sideways"]):
             with self.subTest(args=bad):
                 self.assertEqual(self.after_pr(repo, "next-tag", *bad).returncode, 2)
+
+        # A range with a breaking change (`type!:` or a `BREAKING CHANGE:` footer) under `conventional`:
+        # `run` merges and stops, the next line says a major bump is the developer's decision, no tag.
+        for number, subject in enumerate(("fix(api)!: drop the old field", "fix(api): rename a field\n\nBREAKING CHANGE: the field is gone")):
+            with self.subTest(breaking=subject.splitlines()[0]):
+                repo = self.app("bb", subjects=(subject,), name=f"app-major-{number}",
+                                rollout_tag_pattern="vX.Y.Z", rollout_tag_bump="conventional")
+                head = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+                proc = self.after_pr(repo, "run", run_text=run_profile("merge-and-deploy"))
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(self.remote_main(), head)  # merged
+                self.assertEqual(self.remote_tags(), ["v1.4.2"])  # no tag
+                self.assertFalse([c for c in self.calls() if c.startswith("push refs/tags/")])
+                last = proc.stdout.strip().splitlines()[-1]
+                self.assertRegex(last, r"^next: stop at the merge - .*major bump.*developer's decision")
+                self.assertNotRegex(last, r"production steps of")
+        # A feat or a fix without a break still tags unattended (minor, patch): the same run as above.
+        repo = self.app("bb", subjects=("fix(api): trim a field",), name="app-patch",
+                        rollout_tag_pattern="vX.Y.Z", rollout_tag_bump="conventional")
+        proc = self.after_pr(repo, "run", run_text=run_profile("merge-and-deploy"))
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(sorted(self.remote_tags()), ["v1.4.2", "v1.4.3"])
 
         # Both keys are declared in the schema with their default.
         schema = (REPO_ROOT / "profile.schema.yaml").read_text(encoding="utf-8")
