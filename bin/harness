@@ -1927,6 +1927,68 @@ def cmd_third_party(args):
     return 0
 
 
+CHANGELOG = "CHANGELOG.md"
+UNRELEASED_RE = re.compile(r"^## Unreleased[ \t]*$", re.M)
+
+
+def cut_changelog_text(text, version):
+    """The changelog with its `## Unreleased` heading turned into `## <version>` under a fresh,
+    empty `## Unreleased`; None when it has no such heading."""
+    match = UNRELEASED_RE.search(text)
+    if not match:
+        return None
+    return text[: match.start()] + f"## Unreleased\n\n## {version}" + text[match.end() :]
+
+
+def worktree_of(core, branch):
+    """The worktree that has `branch` checked out, or None."""
+    current = None
+    for line in git_out(core, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            current = line[len("worktree "):]
+        elif line == f"branch refs/heads/{branch}" and current:
+            return Path(current)
+    return None
+
+
+def cut_changelog(core, branch, version):
+    """Commit `chore(release): <version>` on `branch` with the changelog cut for the version. In the
+    worktree that has the branch checked out, through a commit of that one file; with the branch
+    checked out nowhere, by writing the commit object directly. Returns True when a commit was made."""
+    shown = git(core, "show", f"{branch}:{CHANGELOG}", check=False)
+    if shown.returncode != 0:
+        warn(f"{branch} has no {CHANGELOG}; no changelog heading was cut")
+        return False
+    text = cut_changelog_text(shown.stdout.decode("utf-8"), version)
+    if text is None:
+        warn(f"{CHANGELOG} on {branch} has no `## Unreleased` heading; no changelog heading was cut")
+        return False
+    message = f"chore(release): {version}"
+    checkout = worktree_of(core, branch)
+    if checkout is not None:
+        if git_out(checkout, "status", "--porcelain", "--", CHANGELOG):
+            raise HarnessError(f"{CHANGELOG} has uncommitted changes in {checkout}; nothing was tagged")
+        (checkout / CHANGELOG).write_text(text, encoding="utf-8")
+        git(checkout, "add", "--", CHANGELOG)
+        git(checkout, "commit", "-q", "--only", "-m", message, "--", CHANGELOG)
+        return True
+    old = git_out(core, "rev-parse", "--verify", f"refs/heads/{branch}")
+    blob = git(core, "hash-object", "-w", "--stdin", input_bytes=text.encode("utf-8")).stdout.decode().strip()
+    entries = []
+    for entry in git(core, "ls-tree", "-z", old).stdout.split(b"\0"):
+        if not entry:
+            continue
+        meta, _tab, path = entry.partition(b"\t")
+        if path == CHANGELOG.encode():
+            mode, kind, _sha = meta.split(b" ")
+            meta = b" ".join([mode, kind, blob.encode()])
+        entries.append(meta + b"\t" + path)
+    tree = git(core, "mktree", "-z", input_bytes=b"\0".join(entries) + b"\0").stdout.decode().strip()
+    commit = git(core, "commit-tree", tree, "-p", old, "-m", message).stdout.decode().strip()
+    git(core, "update-ref", f"refs/heads/{branch}", commit, old)
+    return True
+
+
 def cmd_release(args):
     core = Path(args.core or default_core()).resolve()
     branch = args.branch
@@ -1983,9 +2045,17 @@ def cmd_release(args):
             print(line)
         raise HarnessError(f"scan: {len(findings)} finding(s) in {branch}; nothing was tagged")
     check_identity(core, patterns, allowlist)
+    cut = cut_changelog(core, branch, version)
     git(core, "tag", "-a", version, "-m", f"release {version}", branch)
     git(core, "push", "origin", version)
     info(f"tagged and pushed {version} ({basis})")
+    if cut:
+        # The released branch holds the cut heading too, or the next release would list these
+        # entries again under its own version.
+        pushed = git(core, "push", "origin", f"refs/heads/{branch}:refs/heads/{branch}", check=False)
+        if pushed.returncode != 0:
+            detail = (pushed.stdout + pushed.stderr).decode("utf-8", "replace").strip()
+            warn(f"{branch} was not pushed ({detail}); push its `chore(release): {version}` commit yourself")
 
     consumers_file = Path(args.consumers or Path(os.environ.get("HOME") or Path.home()) / ".config" / "cdv-harness" / "consumers.yaml")
     if not consumers_file.is_file():
