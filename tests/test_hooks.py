@@ -160,6 +160,31 @@ class ProdSshTest(HookCase):
         self.write_profile("repo_name: app\n")
         self.assertAllows(self.hook("prod-ssh", self.bash(f"ssh {PROD_HOST} true")))
 
+    def test_prod_ssh_allows_prod_write_like_prod_read(self):
+        # Every shape of a prod-read call that the hook lets through, it lets through for prod-write;
+        # an argument that reads like an ssh to the host does not make either a free-form ssh.
+        shapes = (
+            "{script} --probe probe.php",
+            "{script} --dry-run fix.php --folder .specs/features/x",
+            "{script} --apply fix.php --folder .specs/features/x",
+            "./{script} --dry-run fix.php",
+            "/srv/app/{script} --apply fix.php",
+            "cd /srv/app && {script} --dry-run fix.php",
+            "{script} --dry-run ssh " + PROD_HOST,
+        )
+        for shape in shapes:
+            for script in (".claude/harness/bin/prod-read", ".claude/harness/bin/prod-write"):
+                with self.subTest(command=shape.format(script=script)):
+                    self.assertAllows(self.hook("prod-ssh", self.bash(shape.format(script=script))))
+        # A look-alike name is not the script, and an ssh beside the script is still refused.
+        for command in (
+            f".claude/harness/bin/prod-writer ssh {PROD_HOST}",
+            f".claude/harness/bin/prod-write --apply fix.php; ssh {PROD_HOST} true",
+        ):
+            with self.subTest(blocked=command):
+                self.assertBlocks(self.hook("prod-ssh", self.bash(command)), ".claude/harness/bin/prod-read",
+                                  ".claude/harness/bin/prod-write")
+
     def test_prod_ssh_ignores_a_heredoc_to_a_file_and_blocks_one_fed_to_a_shell(self):
         body = f"Run this later:\nssh root@{PROD_HOST} 'docker ps'\nthen report.\n"
         to_file = (

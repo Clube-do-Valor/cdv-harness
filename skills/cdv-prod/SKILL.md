@@ -5,8 +5,9 @@ description: >
   production itself only for run history, the state after a deploy and the environment, always
   through `.claude/harness/bin/prod-read` (one SSH hop into the application container on a
   read-only session, rows capped, every call logged); and a production write, when one is needed,
-  only through its protocol (one question per mutation, guarded by the old value, the row printed
-  before and after, never unattended). Triggers on "olha em produção", "check production",
+  only through `.claude/harness/bin/prod-write` (a dry run in a transaction rolled back, one
+  PRODUCTION question with what changes and the numbers, the same snippet applied once and checked
+  against the dry run, the result on the card, never unattended). Triggers on "olha em produção", "check production",
   "confere no banco de prod", "o job rodou hoje?", "subiu a migration?", "what does prod say", a
   production step of cdv-rollout, or a production read inside cdv-debug. Do NOT use for local data
   questions the local copy answers, for a deploy (never), or for a smoke test that writes
@@ -18,7 +19,7 @@ metadata:
 
 # Production
 
-Production is read through one script and written only through one protocol. "Read only" does not
+Production is read through one script and written only through another. "Read only" does not
 rest on care: the script opens a read-only session before the probe, caps the rows and logs the
 call, and the `prod-ssh` hook refuses any other SSH to a production host.
 
@@ -66,13 +67,16 @@ Every production read is one call of `.claude/harness/bin/prod-read` from the re
 - Never `ssh` to a host of `profile.prod_hosts` any other way, and never retry a refused read in
   another shape: a read the script does not do (exit `3`) is a question for the developer.
 
-## Step 3 - A production write
+## Step 3 - A production write through `prod-write`
 
-A production write is one question per mutation, labelled as production (`[PRODUCTION]` at the start of the question), with the statement, the row it changes and what else it triggers in the question.
+A production write is one question per mutation, labelled as production (`[PRODUCTION]` at the start of the question), with the statement, the row it changes and what else it triggers in the question. It runs only through `.claude/harness/bin/prod-write`, from the repository root, with the same profile keys and the same SSH hop as `prod-read`: a dry run first, always, then the PRODUCTION question, then the same snippet for real.
 
-1. Guard the statement by the old value: the `where` holds the key and the value read just before (`->where('id', 42)->where('status', 'draft')`), so a row that changed since the read is not touched.
-2. Print the row before and after the change inside the same snippet (`dump($before)`, the update, `dump($after)`), and the number of rows changed.
-3. `prod-read` cannot write: the developer runs the approved snippet in their own terminal and pastes the output back, and you check the row after against what the question promised.
-4. Record the write as one comment on the card through `cdv-notion-ticket` (what ran, when, by whom, the result: what changed, the old and the new value), never as a line in its body.
+1. Write the snippet in the work folder, like a probe (no `<?php`, no `use` lines). Guard the statement by the old value: the `where` holds the key and the value read just before (`->where('id', 42)->where('status', 'draft')`), so a row that changed since the read is not touched.
+2. Print the row before and after the change inside the same snippet (`dump($before)`, the update, `dump($after)`), and report each number the change must hit with `prod_write_number('<name>', <integer>)`: the rows updated, deleted or created.
+3. A snippet with effects outside the database (HTTP, queue dispatch, mail, notification, files or cache) needs a dry mode of its own: it skips that call while `$prod_write_dry_run` is true. Without one, `prod-write` refuses it (exit `3`), and the step goes to the developer.
+4. Run `prod-write --dry-run <snippet> --folder <work folder>`: it runs the snippet inside a transaction that is rolled back, prints the output and the numbers, and records the approval file (`<work folder>/prod-write/<sha256 of the snippet>.json`).
+5. Ask the PRODUCTION question: `[PRODUCTION]` at its start, then what changes (the statement, the rows with their old and new values, what else it triggers) and the numbers of the dry run, with two options: run it now, or do not run it.
+6. On a yes, run `prod-write --apply <snippet> --folder <work folder>` with the same snippet file: it runs once, inside a transaction, and commits only when its numbers equal the dry run's; it prints both. Exit `0` is committed. Exit `4` means the result differed from the dry run, or the snippet failed: it was rolled back, nothing changed, and you tell the developer with both numbers. Exit `3` means refused and nothing ran: a snippet changed since its dry run (one byte is enough), no dry run, an approval already used (one approval, one apply), or the developer away.
+7. Record the write as one comment on the card through `cdv-notion-ticket` (what ran, when, who approved it, the dry run's numbers and the result's numbers, committed or rolled back, the old and the new value), never as a line in its body.
 
-Never run a production write in an unattended mode (`plan-then-build` or `autonomous` with the developer away): stop at the question and wait. One answer covers one mutation; the next one is asked again.
+Never run a production write in an unattended mode (`plan-then-build` or `autonomous` with the developer away): stop at the question and wait. `prod-write` itself runs nothing while `harness away` is on. One answer covers one mutation; the next one is asked again, with its own dry run. Never write production any other way: no `ssh`, no hand-made transaction, no retry of a refused snippet in another shape.

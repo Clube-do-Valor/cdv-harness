@@ -71,9 +71,10 @@ scheduled jobs that need a first run, data fixes). Then list the production step
 
 - Each question is labelled `[PRODUCTION]` and offers: run it now, the developer runs it, or
   wait (with the time to come back, when the step depends on a scheduled job).
-- A read the step needs goes through `cdv-prod` (`.claude/harness/bin/prod-read`); a write goes
-  through the `cdv-prod` write protocol: one question per mutation, guarded by the old value, the
-  row printed before and after.
+- A read the step needs goes through `cdv-prod` (`.claude/harness/bin/prod-read`); a data write
+  goes through `cdv-prod` Step 3 (`.claude/harness/bin/prod-write`): one question per mutation,
+  guarded by the old value, the row printed before and after, a dry run first, the `[PRODUCTION]`
+  question with what changes and the dry run's numbers, then the same snippet applied once.
 - After each manual production step, record it as one comment on the card through `cdv-notion-ticket` (what ran, when, by whom, the result), and write no line in the body.
 - With the developer away, stop at the first step: production steps are never unattended.
 
