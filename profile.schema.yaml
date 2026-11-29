@@ -309,7 +309,15 @@ variables:
   delegate_tool:
     type: string
     required: false
-    description: Name of the host tool that starts a child on another account or model (for example an MCP tool `mcp__<server>__<tool>`); `none` runs each child as a native subagent on the role's model.
+    description: Name of the host tool that starts a child on another account or model (for example a tool of an MCP server), set per machine in the local profile file; default `none` - each child runs as a native subagent on the role's model.
+  restart_tool:
+    type: string
+    required: false
+    description: Name of the host tool the orchestrator of a kickoff run restarts its own thread with, with a fresh context, at each stage boundary, set per machine in the local profile file; default `none` - the orchestrator goes on with the next stage in the same session and says so in its status line.
+  worktree_tool:
+    type: string
+    required: false
+    description: Name of the host tool that moves a kickoff run into a new thread working in the run's fresh worktree, set per machine in the local profile file; default `none` - the worktree is cut from the current thread and the run stays there.
   wait_tool:
     type: string
     required: false

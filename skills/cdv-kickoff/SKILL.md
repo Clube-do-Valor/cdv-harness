@@ -34,6 +34,7 @@ repository root:
 | `run_status.py start\|done\|retry <stage> [--child <id>] [--waiting <what>] [--line <text>]`, `run_status.py show` | the order (`verify` and `review` together, `fix` after both), the Verifier cap, the retries, one line per stage; each change rewrites the machine's status page | `0`, `2` unknown stage, `3` refused |
 | `role_target.py <role> [--run <file>] [--named-by-user]` | JSON target of a role: provider, model, effort | `0`, `2` a key not declared |
 | `brief.py render <role>` | the brief a child starts from | `0`, `2` no run profile |
+| `brief.py orders` | writes `standing-orders.md` and `handoffs/` into the work folder; keeps a `standing-orders.md` already there | `0`, `2` no run profile |
 
 `run_status.py` and `brief.py` take `--run <file>` before or after the subcommand.
 
@@ -54,6 +55,8 @@ its row with `stage: done`.
 
 Below, `profile.<key>` is a value from the profile. A key that is missing or `none` means the
 repository does not have that thing: skip the step that needs it.
+
+The host tools `profile.delegate_tool`, `profile.restart_tool`, `profile.wait_tool` and `profile.worktree_tool` take their value on this machine from the consumer's local profile file (`.claude/harness/profile.local.yaml`, ignored by git), and the core ships each as `none`: this skill names no host's tool, and a key left `none` takes the fallback written where the key is used.
 
 ## Step 1 - Read the request and the repository, fill the signals
 
@@ -147,6 +150,10 @@ pattern `profile.ephemeral_patterns` lacks.
 
 Then run `python3 .claude/skills/cdv-kickoff/scripts/run_profile.py validate <file>`. No stage starts until `run_profile.py validate <file>` exits `0`; on exit `1` fix the line it names and validate again.
 
+Then, before any stage starts, run `brief.py orders`: it writes `standing-orders.md` (the core's [template](references/standing-orders.md)) and the `handoffs/` folder into the work folder, and keeps a `standing-orders.md` already there.
+Every child's brief points at that file, and a rule the developer adds while the run is open goes
+at its end, so the next session and every new child carry it.
+
 ## Step 5 - Mode `investigate`
 
 Load `cdv-debug` when the question is about a failure, and answer directly from the code and the
@@ -196,10 +203,37 @@ Rules of the run:
 - After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. Record both with `run_status.py start verify` and `run_status.py start review`: the two run at the same time, and `run_status.py start fix` exits `3` until both are done. `fix` is skipped only when both reviews are. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
 - While the developer is away, stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says.
 - The only external records a run creates unattended are its own test records (`unattended: own-test-records`), named with `profile.qa_test_marker` and deleted at the end.
-- A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child with the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: stop and report.
+- A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child from its handoff file (or its last commit), the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: three children of one stage have died, so the stage itself is in question, a decision that is the developer's: put it to the developer through the question dialog with the three handoff files.
 - Each optional step of the run profile runs from its recipe in `references/optional/<step>.md` of this skill, at the point the recipe names: [slack-draft](references/optional/slack-draft.md), [mock-before-after](references/optional/mock-before-after.md), [blind-judges](references/optional/blind-judges.md), [validation-page](references/optional/validation-page.md).
 - After every stage, print the stage's line of `run_status.py show`, so "where are we?" has an answer without a question.
+
+Handoffs, restarts and stops (the standing orders of the work folder say the same to every child):
+
+- At each stage boundary, write `handoffs/orchestrator-NN.md` in the work folder (HEAD, clean tree or not, the tests run with their result, what is next, what was not done), restart this thread with a fresh context through `profile.restart_tool` (one message naming the standing orders, the run profile and the new handoff file), and end the turn.
+  The next session starts by itself: its first action is `run_status.py show`, whose stage wins
+  over what a handoff file says, and it goes on with the next stage.
+- When the restart call answers with an error, send it once more. When `profile.restart_tool` is `none`, or the restart fails twice, go on with the next stage in this session and say so in the status line.
+- Never end a turn to ask the developer how to continue: a handoff or a restart is never a reason to wait for the developer.
+- A finished child is never sent a second message: more work starts a new child from its handoff file (`handoffs/<role>-NN.md`). The review, the code review and QA never run in a builder's session.
+- Do not poll a running child: end the turn, and its report wakes this session.
+- A run stops only at the stops of its run profile, for a decision that is the developer's (through the question dialog), and at its end. A handoff, a restart, a worktree to cut or a child that failed is never a stop: when a mechanical step fails, take its fallback, note it in the work folder and go on.
+- When `profile.worktree_tool` moves the run into a new thread (working in the run's fresh worktree), this thread's last message says that it is finished, names the thread that now runs the work as the orchestrator, and says that nothing will come back to it; from then on it relays nothing, no question and no status. With `profile.worktree_tool` `none`, the run's worktree is cut from this thread and the run stays here.
 
 The run ends at the pull request: its description carries the review result, the QA steps with
 their screenshots, what stayed open after verification and the pipeline status. Merge, deploy and
 production steps belong to `cdv-rollout`, after the developer says the pull request merged.
+
+## The final report
+
+When the run ends, the final report carries a fixed block of four lines, tlc review, code review, QA and pipeline, each with its result (or `skipped` when the run profile skips it):
+
+```text
+tlc review: <findings found, fixed, left open>
+code review: <findings found, fixed, left open>
+QA: <steps walked, screenshots, problems>
+pipeline: <green, red, or not run, with its link>
+```
+
+Then it lists `findings.md` of the work folder, and asks for each finding, in one question screen, the developer's choice: a task in the project, a helpdesk ticket, or nothing.
+A run creates no card for a problem outside its task: a child writes it to `findings.md` as one
+numbered line, and the choice above is the only place it goes further.

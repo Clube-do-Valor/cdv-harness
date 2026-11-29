@@ -9,9 +9,26 @@ import sys
 import unittest
 
 from helpers import REPO_ROOT, HarnessTestCase
-from test_kickoff_profile import SCRIPTS, VALID_RUN, SkillProse, script, sentences
+from test_kickoff_profile import SCRIPTS, SKILL, VALID_RUN, SkillProse, assert_skill_sentence, script, sentences, step_text
 
-REFERENCES = ["module-opt-in.md", "naming-language.md", "production-safety.md", "qa-fixtures.md", "worktree-safe-commands.md"]
+ORDERS_TEMPLATE = REPO_ROOT / "skills" / "cdv-kickoff" / "references" / "standing-orders.md"
+GRILLING = REPO_ROOT / "skills" / "cdv-grilling" / "SKILL.md"
+ALL_ROLES = ["orchestrator", "builder", "builder_risk", "verifier", "reviewer", "fixer", "qa", "research", "judge"]
+HOST_TOOL_KEYS = ["restart_tool", "delegate_tool", "wait_tool", "worktree_tool"]
+# What the developer is never told to do to keep a run going (D36).
+ASK_TO_CONTINUE = [r"start a fresh thread", r"say [\"“]?continue[\"”]? here"]
+
+
+def section_text(title, path=SKILL):
+    """The text of the `## <title>` section of a skill, up to the next `## ` heading."""
+    text = path.read_text(encoding="utf-8")
+    match = re.search(rf"^## {re.escape(title)}\b.*?(?=^## |\Z)", text, re.M | re.S)
+    if not match:
+        raise AssertionError(f"{path.name} has no `## {title}` section")
+    return match.group(0)
+
+
+REFERENCES =["module-opt-in.md", "naming-language.md", "production-safety.md", "qa-fixtures.md", "worktree-safe-commands.md"]
 TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
 ROLE_PROFILE = """repo_name: app
 cmd_test_backend: make test
@@ -449,6 +466,118 @@ class BriefTest(RepoCase):
                 self.assertIn(f"Skill to load: `{skill}`", self.render(role).stdout)
         self.assertEqual(self.render("deployer").returncode, 2)
 
+    def brief_sentences(self, brief, *patterns):
+        regexes = [re.compile(p, re.I) for p in patterns]
+        found = [s for s in sentences(brief) if all(r.search(s) for r in regexes)]
+        self.assertTrue(found, f"no sentence of the brief holds all of {patterns}")
+        return found
+
+    def test_brief_tells_the_child_to_hand_off_at_its_piece_or_300k(self):
+        run = self.write_run()
+        handoffs = run.parent / "handoffs"
+        handoffs.mkdir()
+        (handoffs / "builder-01.md").write_text("# earlier\n")
+        (handoffs / "builder-02.md").write_text("# earlier\n")
+        for role in ALL_ROLES:
+            with self.subTest(role=role):
+                brief = self.render(role).stdout
+                number = "03" if role == "builder" else "01"
+                found = self.brief_sentences(
+                    brief, r"piece is done", r"300k tokens", r"\bcommit\b",
+                    rf"`\.specs/features/invoice-export/handoffs/{role}-{number}\.md`",
+                )
+                for part in (r"HEAD", r"tree is clean", r"test command.*result", r"what is next", r"what was not done"):
+                    self.assertRegex(found[0], part)
+
+    def test_kickoff_writes_standing_orders_and_every_brief_points_at_them(self):
+        run = self.write_run()
+        orders = run.parent / "standing-orders.md"
+        proc = script("brief.py", "--root", self.repo, "orders")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        template = REPO_ROOT / "skills" / "cdv-kickoff" / "references" / "standing-orders.md"
+        self.assertEqual(orders.read_text(), template.read_text())
+        self.assertTrue((run.parent / "handoffs").is_dir())
+        # A rule the developer added during the run survives a second `orders`.
+        orders.write_text(template.read_text() + "\n10. Added by the developer.\n")
+        self.assertEqual(script("brief.py", "orders", "--root", self.repo).returncode, 0)
+        self.assertIn("Added by the developer", orders.read_text())
+        for role in ALL_ROLES:
+            with self.subTest(role=role):
+                self.brief_sentences(self.render(role).stdout, r"`\.specs/features/invoice-export/standing-orders\.md`", r"read them first")
+        # The kickoff runs it before any stage starts.
+        step4 = step_text(4)
+        assert_skill_sentence(self, step4, r"`brief\.py orders`", r"`standing-orders\.md`", r"`handoffs/`", r"before (any|the first) stage")
+        # The template is host-neutral: it names no host tool and reaches the restart through the profile.
+        text = template.read_text()
+        self.assertNotRegex(text, r"mcp__")
+        self.assertIn("`profile.restart_tool`", text)
+
+    def test_brief_gates_run_only_the_touched_tests(self):
+        self.write_run()
+        brief = self.render("builder").stdout
+        self.brief_sentences(
+            brief, r"before a commit", r"only the tests of the files you touched", r"formatter and static analysis",
+            r"changed files",
+        )
+        self.brief_sentences(brief, r"full suite", r"pull request's pipeline")
+        self.assertNotRegex(brief, r"(?i)green before every commit")
+        tests_line = [line for line in brief.splitlines() if "`cmd_test_backend`" in line]
+        self.assertEqual(len(tests_line), 1)
+        self.assertRegex(tests_line[0], r"tests of the files you touched")
+        self.assertRegex(tests_line[0], r"limited to the touched test files")
+        changed = [line for line in brief.splitlines() if line.startswith("- on the changed files")]
+        self.assertEqual(len(changed), 1)
+        for key in ("`cmd_format_backend`", "`cmd_static_analysis`"):
+            self.assertIn(key, changed[0])
+
+    def test_brief_keeps_the_fault_injection_line_only_when_on(self):
+        for value, present in (("true", True), ("false", False)):
+            self.write_run(VALID_RUN.replace("fault_injection: false", f"fault_injection: {value}"))
+            for role in ("builder", "builder_risk"):
+                with self.subTest(fault_injection=value, role=role):
+                    brief = self.render(role).stdout
+                    if present:
+                        self.assertRegex(brief, r"break each guard once, see its test fail")
+                    else:
+                        self.assertNotRegex(brief, r"break each guard")
+
+    def test_side_findings_go_to_findings_md_and_the_report_lists_them(self):
+        self.write_run()
+        for role in ALL_ROLES:
+            with self.subTest(role=role):
+                self.brief_sentences(
+                    self.render(role).stdout, r"outside your task", r"`\.specs/features/invoice-export/findings\.md`",
+                    r"no card",
+                )
+        report = section_text("The final report")
+        assert_skill_sentence(self, report, r"`findings\.md`", r"each finding", r"task", r"helpdesk ticket", r"nothing")
+        assert_skill_sentence(self, SKILL.read_text(encoding="utf-8"), r"outside (its|the) task", r"`findings\.md`", r"no card")
+
+    def test_kickoff_restarts_through_restart_tool_and_never_asks_how_to_continue(self):
+        assert_skill_sentence(
+            self, SKILL.read_text(encoding="utf-8"), r"stage boundary", r"`handoffs/orchestrator-NN\.md`",
+            r"`profile\.restart_tool`", r"ends? the turn",
+        )
+        assert_skill_sentence(
+            self, SKILL.read_text(encoding="utf-8"), r"`profile\.restart_tool` is `none`", r"restart fails",
+            r"go(es)? on with the next stage in this session", r"status line",
+        )
+        assert_skill_sentence(self, SKILL.read_text(encoding="utf-8"), r"never ends? a turn", r"ask .*how to continue")
+        # The orchestrator's brief carries the machine's value of the key, `none` when unset.
+        self.write_run()
+        self.assertRegex(self.render("orchestrator").stdout, r"`profile\.restart_tool`: `none`")
+        self.write_repo_profile(local=LOCAL_PROFILE + "restart_tool: host-restart-own-thread\n")
+        orchestrator = self.render("orchestrator").stdout
+        self.brief_sentences(orchestrator, r"stage boundary", r"`profile\.restart_tool`: `host-restart-own-thread`")
+        self.brief_sentences(orchestrator, r"`none`", r"restart fails", r"go on with the next stage in this session", r"status line")
+        # Nowhere is the developer asked to keep the run going.
+        texts = {"cdv-kickoff/SKILL.md": SKILL.read_text(encoding="utf-8"), "standing-orders.md": ORDERS_TEMPLATE.read_text()}
+        texts.update({f"brief {role}": self.render(role).stdout for role in ALL_ROLES})
+        for name, text in texts.items():
+            for pattern in ASK_TO_CONTINUE:
+                with self.subTest(text=name, never=pattern):
+                    self.assertNotRegex(text, rf"(?i){pattern}")
+
     def test_run_flag_after_the_subcommand_is_accepted(self):
         # Two run profiles under the root: without `--run` both scripts refuse, so an output that
         # matches the `--run`-first one proves the flag after the subcommand was read.
@@ -501,6 +630,64 @@ class OrchestratorProseTest(SkillProse):
 
     def test_delegate_tool_none_runs_native_subagents_on_the_role_model(self):
         self.assertSentence(r"`profile\.delegate_tool`", r"`none`", r"native subagent", r"model of the role|role's model")
+
+    def test_final_report_carries_the_four_result_block(self):
+        report = section_text("The final report")
+        assert_skill_sentence(self, report, r"fixed block", r"tlc review", r"code review", r"\bQA\b", r"pipeline")
+        block = re.search(r"```text\n(.*?)```", report, re.S)
+        self.assertIsNotNone(block, "the final report shows its fixed block")
+        labels = [line.split(":")[0].strip() for line in block.group(1).splitlines() if line.strip()]
+        self.assertEqual(labels, ["tlc review", "code review", "QA", "pipeline"])
+
+    def test_a_finished_child_is_never_sent_a_second_message(self):
+        self.assertSentence(r"finished child", r"never sent a second message", r"new child", r"handoff file")
+
+    def test_kickoff_names_the_only_stops_of_a_run(self):
+        self.assertSentence(
+            r"run stops only at the stops of its run profile", r"decision that is the developer's", r"at its end"
+        )
+        self.assertSentence(r"\bhandoff\b", r"\brestart\b", r"\bworktree\b", r"failed child|child that failed", r"never a stop")
+
+    def test_host_tool_keys_come_from_the_local_profile_and_the_core_names_none(self):
+        self.assertSentence(*[rf"`profile\.{key}`" for key in HOST_TOOL_KEYS], r"local profile file", r"`none`")
+        from helpers import SCHEMA, load_tool
+
+        variables = load_tool().parse_schema_text(SCHEMA.read_text())["variables"]
+        for key in HOST_TOOL_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(key, variables)
+                self.assertEqual((variables[key]["type"], variables[key]["required"]), ("string", False))
+                self.assertRegex(variables[key]["description"], r"local profile file")
+                self.assertRegex(variables[key]["description"], r"default `none`")
+        # No concrete host tool (`mcp__<server>__<tool>`) in any core file outside the tests; the
+        # generic matchers `mcp__.+` of the hook settings name no host.
+        named = []
+        for path in sorted(REPO_ROOT.rglob("*")):
+            relative = path.relative_to(REPO_ROOT)
+            if not path.is_file() or relative.parts[0] in (".git", "tests"):
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            named += [f"{relative}: {m.group(0)}" for m in re.finditer(r"mcp__[A-Za-z0-9][A-Za-z0-9_-]*", text)]
+        self.assertEqual(named, [])
+
+    def test_thread_left_behind_says_it_is_finished_and_goes_quiet(self):
+        kickoff = SKILL.read_text(encoding="utf-8")
+        grilling = GRILLING.read_text(encoding="utf-8")
+        moves = {
+            "kickoff": (kickoff, r"`profile\.worktree_tool` moves the run into a new thread"),
+            "grilling": (section_text("Closing", GRILLING), r"exit starts (the|a) kickoff in another thread"),
+        }
+        for name, (text, move) in moves.items():
+            with self.subTest(skill=name):
+                assert_skill_sentence(
+                    self, text, move, r"last message", r"\bfinished\b", r"names the thread that now runs the work",
+                    r"nothing will come back to it", r"relays nothing",
+                )
+        for text in (kickoff, grilling):
+            self.assertNotRegex(text, r"(?i)relay (the|its) (questions?|status)")
 
 
 # The house skills that describe the review pass of a run, and the sentences each must hold.
