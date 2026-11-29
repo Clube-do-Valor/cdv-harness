@@ -4,7 +4,7 @@ This block is written by `harness sync` from the cdv-harness core. Change it in 
 
 ### The vendored core
 
-- `.claude/skills/` (the house skills and the vendored third-party ones), `.claude/rules/core/`, `.claude/harness/bin/`, `.claude/harness/hooks/` and `.claude/harness/references/` are copies of the core, pinned by `.claude/harness.lock`, and the core hooks are wired in `.claude/settings.json` under `hooks.PreToolUse`, `hooks.PostToolUse` and `hooks.PostToolUseFailure`. The CI gate (`sh .claude/harness/bin/verify.sh`) fails a pull request that edits them. A change to them goes to the core first: `harness propose`, then a new tag and `harness sync`. An emergency commit that must touch them carries a `Harness-skip: <reason>` trailer.
+- `.claude/skills/` (the house skills and the vendored third-party ones), `.claude/rules/core/`, `.claude/harness/bin/`, `.claude/harness/hooks/` and `.claude/harness/references/` are copies of the core, pinned by `.claude/harness.lock`, and the core hooks are wired in `.claude/settings.json` under `hooks.PreToolUse`, `hooks.PostToolUse` and `hooks.PostToolUseFailure`, beside the core's `env` (`PYTHONDONTWRITEBYTECODE=1`, so no vendored script leaves a `__pycache__`). The CI gate (`sh .claude/harness/bin/verify.sh`) fails a pull request that edits them. A change to them goes to the core first: `harness propose`, then a new tag and `harness sync`. An emergency commit that must touch them carries a `Harness-skip: <reason>` trailer.
 - A fact of this repository that a core skill needs goes to the profile or to that skill's extension (`<extension_dir>/cdv-<skill>.md`), never into the vendored copy.
 
 ### Load context before editing
