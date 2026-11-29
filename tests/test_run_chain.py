@@ -2,11 +2,14 @@
 the caps, the brief carries what a child needs, and the orchestrator text runs the chain (S2)."""
 
 import json
+import os
 import re
+import subprocess
+import sys
 import unittest
 
 from helpers import REPO_ROOT, HarnessTestCase
-from test_kickoff_profile import VALID_RUN, SkillProse, script, sentences
+from test_kickoff_profile import SCRIPTS, VALID_RUN, SkillProse, script, sentences
 
 REFERENCES = ["module-opt-in.md", "naming-language.md", "production-safety.md", "qa-fixtures.md", "worktree-safe-commands.md"]
 TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
@@ -159,6 +162,8 @@ class RunStatusTest(RepoCase):
         self.assertEqual(self.status("start", "verify").returncode, 3)  # running: no second start
         self.ok("done", "verify")
         self.assertEqual(self.status("start", "verify").returncode, 3)  # one round: capped
+        self.ok("start", "fix", "--child", "fixer-1")  # the tlc review's list has a fixer
+        self.ok("done", "fix")
         self.ok("start", "qa", "--child", "qa-2")
         lines = self.ok("show").stdout.splitlines()
         self.assertEqual([line.split()[0] for line in lines], [s.strip()[2:] for s in VALID_RUN.split("chain:\n")[1].splitlines()])
@@ -167,6 +172,7 @@ class RunStatusTest(RepoCase):
             "grilling": "done",
             "verify": "capped",
             "review": "skipped",
+            "fix": "done",
             "qa": "running",
             "finalize": "pending",
         }
@@ -199,6 +205,57 @@ class RunStatusTest(RepoCase):
                 self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
                 self.assertEqual(self.status_path.read_bytes(), before)
 
+    def refused(self, *args):
+        """The command exits 3 and leaves the status file as it was."""
+        before = self.status_path.read_bytes() if self.status_path.exists() else None
+        proc = self.status(*args)
+        self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
+        self.assertEqual(self.status_path.read_bytes() if self.status_path.exists() else None, before)
+
+    def test_review_starts_while_verify_runs_and_fix_waits_for_both(self):
+        self.write_run(VALID_RUN.replace("verify_rounds: 2", "verify_rounds: 1"))
+        self.walk_to("verify")
+        for first, second in (("verify", "review"), ("review", "verify")):
+            with self.subTest(finishes_first=first):
+                self.status_path.unlink()
+                self.walk_to("verify")
+                self.ok("start", "verify", "--child", "verifier-1")
+                self.refused("start", "fix")
+                self.ok("start", "review", "--child", "reviewer-1")  # while verify runs
+                shown = self.shown()
+                self.assertEqual((shown["verify"].split()[1], shown["review"].split()[1]), ("running", "running"))
+                for stage in ("fix", "qa"):
+                    self.refused("start", stage)
+                self.ok("done", first)
+                self.refused("start", "fix")  # the other is still running
+                self.ok("done", second)
+                self.ok("start", "fix", "--child", "fixer-1")
+                self.refused("start", "review")  # done: no second review
+                self.refused("start", "verify")  # one round, and fix has started
+        # The review may also start first, and verify then runs beside it.
+        self.status_path.unlink()
+        self.walk_to("verify")
+        self.ok("start", "review")
+        self.ok("start", "verify")
+        self.refused("start", "fix")
+
+    def test_fix_is_skipped_only_when_both_reviews_are(self):
+        cases = {
+            ("1", "none"): "pending",
+            ("0", "bugs-and-regressions"): "pending",
+            ("0", "none"): "skipped",
+        }
+        for (rounds, review), state in cases.items():
+            with self.subTest(verify_rounds=rounds, review=review):
+                self.write_run(
+                    VALID_RUN.replace("verify_rounds: 2", f"verify_rounds: {rounds}").replace(
+                        "review: bugs-and-regressions", f"review: {review}"
+                    )
+                )
+                if self.status_path.exists():
+                    self.status_path.unlink()
+                self.assertEqual(self.shown()["fix"].split()[1], state)
+
     def test_unknown_stage_exits_2(self):
         for stage in ("deploy", "research"):
             with self.subTest(stage=stage):
@@ -212,6 +269,131 @@ class RunStatusTest(RepoCase):
         self.assertEqual(self.status("show").returncode, 2)
         self.run_path.unlink()
         self.assertEqual(self.status("show").returncode, 2)
+
+
+PAGE_FIELDS = ["repo", "feature", "stage", "child", "since", "waiting", "last_line", "updated"]
+SHORT_RUN = VALID_RUN.split("chain:\n")[0] + "chain:\n  - build\n  - finalize\n"
+
+
+class StatusPageTest(RepoCase):
+    """Door 3: `<state>/cdv-harness/runs.json` and `runs.html`, one row per run of every repo."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.tmp / "state"
+        self.page_env = dict(os.environ, XDG_STATE_HOME=str(self.state))
+        self.page = self.state / "cdv-harness" / "runs.json"
+
+    def make_repo(self, name, repo_name=None, run=VALID_RUN):
+        repo = self.tmp / name
+        (repo / ".claude" / "harness").mkdir(parents=True)
+        if repo_name:
+            (repo / ".claude" / "harness" / "profile.yaml").write_text(f"repo_name: {repo_name}\n")
+        path = repo / ".specs" / "features" / "invoice-export" / "run.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text(run)
+        return repo
+
+    def status(self, repo, *args):
+        return script("run_status.py", "--root", repo, *args, env=self.page_env)
+
+    def ok(self, repo, *args):
+        proc = self.status(repo, *args)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return proc
+
+    def rows(self):
+        data = json.loads(self.page.read_text(encoding="utf-8"))
+        self.assertEqual(list(data), ["runs"])
+        return {row["repo"]: row for row in data["runs"]}
+
+    def test_status_page_lists_every_run_of_every_repo(self):
+        shop = self.make_repo("shop-checkout", repo_name="shop")
+        blog = self.make_repo("blog-checkout", run=SHORT_RUN)  # no profile: the folder names the repo
+        self.ok(shop, "start", "grilling", "--child", "orchestrator-1", "--waiting", "plan answers",
+                "--line", "grilling: two questions open")
+        self.ok(blog, "start", "build", "--child", "builder-9")
+        rows = self.rows()
+        self.assertEqual(sorted(rows), ["blog-checkout", "shop"])
+        for row in rows.values():
+            self.assertEqual(sorted(row), sorted(PAGE_FIELDS))
+            self.assertEqual(row["feature"], "invoice-export")
+            self.assertRegex(row["since"], TIME_RE)
+            self.assertRegex(row["updated"], TIME_RE)
+        shop_row = rows["shop"]
+        self.assertEqual((shop_row["stage"], shop_row["child"]), ("grilling", "orchestrator-1"))
+        self.assertEqual((shop_row["waiting"], shop_row["last_line"]), ("plan answers", "grilling: two questions open"))
+        self.assertEqual((rows["blog-checkout"]["stage"], rows["blog-checkout"]["child"]), ("build", "builder-9"))
+        self.assertEqual(rows["blog-checkout"]["waiting"], "")
+        html_page = self.page.with_name("runs.html").read_text(encoding="utf-8")
+        for text in ("shop", "blog-checkout", "invoice-export", "grilling: two questions open", "plan answers"):
+            self.assertIn(text, html_page)
+
+        # Each command that changes a stage rewrites the page; `show` and a refusal do not.
+        self.ok(shop, "done", "grilling", "--line", "grilling done")
+        self.assertEqual(self.rows()["shop"]["last_line"], "grilling done")
+        self.assertEqual(self.rows()["shop"]["waiting"], "")  # the wait ended with the command
+        before = self.page.read_bytes()
+        self.ok(shop, "show")
+        self.assertEqual(self.status(shop, "start", "build").returncode, 3)
+        self.assertEqual(self.page.read_bytes(), before)
+
+        # verify and review running together are both on the row.
+        self.ok(shop, "start", "plan")
+        self.ok(shop, "done", "plan")
+        self.ok(shop, "start", "build")
+        self.ok(shop, "done", "build")
+        self.ok(shop, "start", "verify", "--child", "verifier-1")
+        self.ok(shop, "start", "review", "--child", "reviewer-1")
+        self.assertEqual(self.rows()["shop"]["stage"], "verify+review")
+        self.assertEqual(self.rows()["shop"]["child"], "verifier-1+reviewer-1")
+
+        # The run whose last stage is done keeps its row, with `stage: done`.
+        self.ok(blog, "done", "build")
+        self.ok(blog, "start", "finalize")
+        self.ok(blog, "done", "finalize", "--line", "pull request open")
+        rows = self.rows()
+        self.assertEqual(sorted(rows), ["blog-checkout", "shop"])
+        self.assertEqual((rows["blog-checkout"]["stage"], rows["blog-checkout"]["last_line"]), ("done", "pull request open"))
+        self.assertIn("verify+review", self.page.with_name("runs.html").read_text(encoding="utf-8"))
+
+    def test_status_page_survives_two_writers_at_once(self):
+        repos = [self.make_repo(f"repo-{n}", repo_name=f"app-{n}") for n in range(6)]
+        # A busy machine: many rows already on the page make each writer's read-and-replace slow,
+        # so the writers below overlap; every one of these rows must survive them too.
+        old = [dict(dict.fromkeys(PAGE_FIELDS, "x"), repo=f"old-{n}", updated="2026-01-01T00:00:00Z") for n in range(20000)]
+        self.page.parent.mkdir(parents=True)
+        self.page.write_text(json.dumps({"runs": old}))
+        for command in (("start", "grilling"), ("done", "grilling"), ("start", "plan")):
+            procs = [
+                subprocess.Popen(
+                    [sys.executable, str(SCRIPTS / "run_status.py"), "--root", str(repo), *command],
+                    env=self.page_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                )
+                for repo in repos
+            ]
+            for proc in procs:
+                _out, err = proc.communicate(timeout=60)
+                self.assertEqual(proc.returncode, 0, err)
+            rows = self.rows()  # valid JSON
+            with self.subTest(command=command):
+                new = {repo: row for repo, row in rows.items() if repo.startswith("app-")}
+                self.assertEqual(sorted(new), [f"app-{n}" for n in range(6)])
+                self.assertEqual(len(rows), len(old) + 6)
+                expected = "grilling" if command == ("start", "grilling") else ("plan" if command[0] == "start" else "next: plan")
+                self.assertEqual({row["stage"] for row in new.values()}, {expected})
+        leftovers = sorted(p.name for p in self.page.parent.iterdir() if not p.name.startswith("runs."))
+        self.assertEqual(leftovers, [])
+
+    def test_status_page_goes_under_xdg_state_home_or_the_home(self):
+        repo = self.make_repo("one", repo_name="one")
+        home = self.tmp / "home"
+        env = {k: v for k, v in os.environ.items() if k != "XDG_STATE_HOME"}
+        env["HOME"] = str(home)
+        proc = script("run_status.py", "--root", repo, "start", "grilling", env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((home / ".local" / "state" / "cdv-harness" / "runs.json").is_file())
+        self.assertFalse(self.page.exists())
 
 
 class BriefTest(RepoCase):

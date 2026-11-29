@@ -2,9 +2,11 @@
 skill holds the conversation around them (S1)."""
 
 import json
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -68,12 +70,17 @@ def parse(text):
     return values
 
 
-def script(name, *args, cwd=None):
+# Where `run_status.py` writes the machine's status page during these tests: never the real home.
+STATE_HOME = tempfile.TemporaryDirectory(prefix="harness-state-")
+
+
+def script(name, *args, cwd=None, env=None):
     return subprocess.run(
         [sys.executable, str(SCRIPTS / name), *[str(a) for a in args]],
         capture_output=True,
         text=True,
         cwd=str(cwd) if cwd else None,
+        env=env if env is not None else dict(os.environ, XDG_STATE_HOME=STATE_HOME.name),
     )
 
 

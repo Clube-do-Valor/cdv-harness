@@ -31,11 +31,18 @@ repository root:
 | --- | --- | --- |
 | `propose_profile.py --signals <file> [--answer key=value ...] [--out <file>]` | the proposed run profile on stdout, or in the `--out` file | `0`, `2` a signal missing or outside its set |
 | `run_profile.py validate <file>` | one line per error, naming the key | `0`, `1` invalid |
-| `run_status.py start\|done\|retry <stage> [--child <id>]`, `run_status.py show` | the order, the Verifier cap, the retries, one line per stage | `0`, `2` unknown stage, `3` refused |
+| `run_status.py start\|done\|retry <stage> [--child <id>] [--waiting <what>] [--line <text>]`, `run_status.py show` | the order (`verify` and `review` together, `fix` after both), the Verifier cap, the retries, one line per stage; each change rewrites the machine's status page | `0`, `2` unknown stage, `3` refused |
 | `role_target.py <role> [--run <file>] [--named-by-user]` | JSON target of a role: provider, model, effort | `0`, `2` a key not declared |
 | `brief.py render <role>` | the brief a child starts from | `0`, `2` no run profile |
 
 `run_status.py` and `brief.py` take `--run <file>` before or after the subcommand.
+
+The status page: every `run_status.py` command that changes a stage rewrites `runs.json` and
+`runs.html` in `~/.local/state/cdv-harness/` (`$XDG_STATE_HOME/cdv-harness/` when that is set), one
+row per run of every repository on the machine: stage, child, since, what the run waits on the
+developer for and its last line. Pass `--waiting <what>` when the stage now waits on the developer
+(a stop, a question) and `--line <text>` with your status line; a run whose chain is complete keeps
+its row with `stage: done`.
 
 ## Step 0 - Load the profile and the extension
 
@@ -186,7 +193,7 @@ Rules of the run:
 - When the plan holds more than one delivery that could ship alone, or more than about a week and a half of work, say so at the plan stop and leave the split to the developer.
 - When the `ticket` stage ends, `card_contract.py check <card>` (in `cdv-notion-ticket/scripts/`) has exited `0`, or its findings are in the run's final report.
 - When the approved plan lists a one-way door in its `Landing` table, switch the run profile to `builder_role: builder_risk` (and validate it again) before you dispatch the builder.
-- After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
+- After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. Record both with `run_status.py start verify` and `run_status.py start review`: the two run at the same time, and `run_status.py start fix` exits `3` until both are done. `fix` is skipped only when both reviews are. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
 - While the developer is away, stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says.
 - The only external records a run creates unattended are its own test records (`unattended: own-test-records`), named with `profile.qa_test_marker` and deleted at the end.
 - A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child with the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: stop and report.

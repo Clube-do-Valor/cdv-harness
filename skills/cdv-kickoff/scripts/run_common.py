@@ -5,6 +5,7 @@ Used by propose_profile.py, run_profile.py, run_status.py, role_target.py and br
 in the same directory. Standard library only.
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -16,15 +17,18 @@ STAGES = ["research", "grilling", "plan", "build", "verify", "review", "fix", "q
 INVESTIGATE = "investigate"
 ALL_STAGES = STAGES + [INVESTIGATE]
 
-# The run profile key whose value `none` or `0` skips a stage.
+# The run profile key whose value `none` or `0` skips a stage. `fix` takes the lists of both
+# reviews, so it is skipped only when both `verify` and `review` are (`stage_skipped`).
 STAGE_SKIP_KEY = {
     "grilling": "planning",
     "plan": "planning",
     "verify": "verify_rounds",
     "review": "review",
-    "fix": "review",
     "qa": "qa",
 }
+# Stages that run at the same time: after `build`, the tlc review and the code review start together
+# on the same commit, and the stage after them waits for both.
+PARALLEL_STAGES = ("verify", "review")
 
 # Who runs each stage. `build` runs on the run profile's `builder_role`, in the orchestrator's own
 # session when `builder: inline`.
@@ -232,5 +236,15 @@ def stage_role(stage, run):
 
 
 def stage_skipped(stage, run):
+    if stage == "fix":
+        return all(stage_skipped(review, run) for review in PARALLEL_STAGES)
     key = STAGE_SKIP_KEY.get(stage)
     return key is not None and str(run.get(key, "")).strip() in ("none", "0")
+
+
+def state_dir():
+    """The machine's harness state folder: `$XDG_STATE_HOME/cdv-harness` when that variable holds an
+    absolute path, `~/.local/state/cdv-harness` otherwise. The status page lives there."""
+    base = os.environ.get("XDG_STATE_HOME", "")
+    root = Path(base) if base and os.path.isabs(base) else Path.home() / ".local" / "state"
+    return root / "cdv-harness"
