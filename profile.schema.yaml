@@ -381,10 +381,14 @@ variables:
 
   # Browser QA (cdv-qa). The card statuses are the names map of the card contract
   # (skills/cdv-notion-ticket/scripts/card-contract.json), not profile keys.
-  qa_side_stack_script:
+  qa_stack_script:
     type: string
     required: false
     description: Script that starts the application for a worktree beside the main one and prints its address and a login link; `none` when absent.
+  qa_browser_cmd:
+    type: string
+    required: false
+    description: The repository's command that drives a browser with no window (headless) for the QA, at 1440×900; the core ships no browser; default `none` - the QA drives the host's browser tools at that size.
   qa_test_marker:
     type: string
     required: false

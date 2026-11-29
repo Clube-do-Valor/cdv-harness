@@ -455,7 +455,7 @@ class SyncTest(HarnessTestCase):
 BYTECODE_MEMBERS = {
     "kickoff": ("skills/cdv-kickoff/scripts", ["run_status.py", "brief.py", "propose_profile.py", "run_profile.py"]),
     "tlc-spec-lean": ("skills/tlc-spec-lean/scripts", ["check_commit.py", "validate_plan.py"]),
-    "qa": ("skills/cdv-qa/scripts", ["qa_manifest.py", "qa_report.py"]),
+    "qa": ("skills/cdv-qa/scripts", ["qa_manifest.py", "qa_report.py", "qa_gallery.py"]),
     "notion-ticket": ("skills/cdv-notion-ticket/scripts", ["card_contract.py"]),
     "bb": ("skills/cdv-open-pr/scripts", ["bb"]),
     "rollout": ("skills/cdv-rollout/scripts", ["after_pr.py"]),

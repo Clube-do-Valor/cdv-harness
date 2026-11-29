@@ -30,6 +30,7 @@ plan), found from the run profile; `--dir <folder>` names another one.
 | `qa_report.py add --what <text> --expected <text> --result pass\|fail --screenshot <path>` | records one step | `0`, `2` a field missing or bad, naming it |
 | `qa_report.py render` | the Markdown list of the steps, one line each, with its image link | `0`, `2` no work folder |
 | `qa_manifest.py add --system <s> --type <t> --id <id> [--name <name>]`, `done ...`, `pending` | the external records of the run and which are still to delete | `0`, `2` a field missing, naming it |
+| `qa_gallery.py show [--screen-changed yes\|no]`, `answer --fine\|--problem <text>`, `ready` | the screenshot gallery (`gallery.html`) and the one answer the run waits for before the pull request; the orchestrator runs it after the QA (cdv-kickoff Step 6) | `show`: `0` stop and show it, `3` no stop (no screen changed, or away); `answer`: `0` fine, `1` a problem to fix and re-shoot; `ready`: `0`, `3` still waiting; `2` bad input |
 
 ## Step 0 - Load the profile, the extension and the run
 
@@ -52,8 +53,8 @@ repository does not have that thing: skip the step that needs it.
 
 - With `workspace: main`, the application of the main checkout is the one under test, at
   `profile.qa_url`.
-- With `workspace: worktree`, start `profile.qa_side_stack_script` from the worktree and read the address and the login link it prints. The final report gives the address and a login link of the side stack, so the developer can open what you tested.
-- When `profile.qa_side_stack_script` is `none`, ask to bring the branch to the main checkout (through `profile.bring_branch_script` when the repository has one; the consequence: the main checkout leaves the branch it is on) and wait for the answer; never switch the branch of a checkout another session works in.
+- With `workspace: worktree`, start `profile.qa_stack_script` from the worktree and read the address and the login link it prints. The final report gives the address and a login link of the side stack, so the developer can open what you tested.
+- When `profile.qa_stack_script` is `none`, ask to bring the branch to the main checkout (through `profile.bring_branch_script` when the repository has one; the consequence: the main checkout leaves the branch it is on) and wait for the answer; never switch the branch of a checkout another session works in.
 
 Log in through the login link or the route the extension names; never type a password, and never
 ask for one.
@@ -68,7 +69,11 @@ with production is `[PRODUCTION-AFFECTING]`: Step 4 decides whether it runs.
 
 ## Step 3 - Run them in the browser
 
-You drive the browser yourself, with the browser tools of the host, one step at a time:
+You drive the browser yourself through `profile.qa_browser_cmd`, the repository's command for a browser with no window, at a desktop size of 1440×900, one step at a time.
+Use the developer's own Chrome (the browser tools of the host) only when the developer asks to watch or to look, and say so in the final report.
+When `profile.qa_browser_cmd` is `none`, drive the browser tools of the host at 1440×900 and say in the final report that the QA ran in a visible browser.
+
+For each step:
 
 1. Do the step as the user would: click, type, wait for the screen to settle.
 2. Save a screenshot of the state the step checks in the work folder (`shots/<n>-<slug>.png`).
