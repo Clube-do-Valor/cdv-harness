@@ -1,8 +1,11 @@
 """The core at HEAD, synced into a fixture consumer: what travels with the checkout."""
 
+import ast
 import json
+import os
 import re
 import subprocess
+import sys
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -357,6 +360,171 @@ class TlcSpecLeanCitationTest(unittest.TestCase):
                     missing.append(f"{where}: the Verifier of tlc-spec-lean (gone in 3.2.0)")
         self.assertGreater(cited, 2)
         self.assertEqual(missing, [])
+
+
+# The release this branch carries (plan S9, Landing doors 1, 2 and 6): what its changelog names.
+PREVIOUS_TAG_COMMIT = "dd60469"  # v0.4.0, the commit the release branch was cut from
+NEW_RUN_PROFILE_KEYS = ["after_pr", "after_pr_sentence", "approved_by"]
+NEW_PROFILE_KEYS = [
+    "pr_reviewers",
+    "wait_tool",
+    "restart_tool",
+    "worktree_tool",
+    "qa_browser_cmd",
+    "worktree_setup_script",
+    "qa_stack_script",
+    "rollout_tag_pattern",
+    "rollout_tag_bump",
+]
+RENAMED_PROFILE_KEYS = {"qa_side_stack_script": "qa_stack_script"}
+NEW_COMMANDS = [
+    "`harness away",
+    "`harness worktrees",
+    "`bb pr merge",
+    "`prod-write",
+    "`brief.py orders`",
+    "`away.py`",
+    "`after_pr.py",
+    "`qa_gallery.py",
+    "`harness-age`",
+    "`runs.json`",
+    "`runs.html`",
+]
+DEPENDENCY_FILES = re.compile(r"(^|/)(requirements[^/]*\.txt|pyproject\.toml|package\.json|setup\.py|setup\.cfg|Pipfile)$")
+
+
+def changelog_sections():
+    """[(heading, body)] of CHANGELOG.md, in file order."""
+    text = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    parts = re.split(r"^## (.+?)[ \t]*$", text, flags=re.M)
+    return [(parts[i], parts[i + 1]) for i in range(1, len(parts), 2)]
+
+
+def schema_keys(text):
+    return set(load_tool().parse_schema_text(text)["variables"])
+
+
+def python_sources():
+    """Every Python file of the core outside tests/: `*.py`, and the scripts whose shebang runs python."""
+    for name in core_files():
+        if name.startswith("tests/"):
+            continue
+        path = REPO_ROOT / name
+        if name.endswith(".py"):
+            yield name, path
+            continue
+        with path.open("rb") as f:
+            first = f.readline(200)
+        if first.startswith(b"#!") and b"python" in first:
+            yield name, path
+
+
+def is_standard_library(module):
+    names = getattr(sys, "stdlib_module_names", None)  # Python 3.10+
+    if names is not None:
+        return module in names
+    # Python 3.8 and 3.9: the module is built in, frozen, or found under the interpreter's stdlib
+    # directory and not under a site-packages one.
+    import importlib.util
+    import sysconfig
+
+    spec = importlib.util.find_spec(module)
+    if spec is None:
+        return False
+    origin = spec.origin or ""
+    if origin in ("built-in", "frozen"):
+        return True
+    stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
+    return os.path.realpath(origin).startswith(stdlib + os.sep) and "site-packages" not in origin
+
+
+class ReleaseTest(unittest.TestCase):
+    maxDiff = None
+
+    def release_text(self):
+        """The entries above `## v0.4.0`: `## Unreleased` until the tag, `## v0.5.0` once `release`
+        has cut the heading."""
+        sections = changelog_sections()
+        headings = [h for h, _ in sections]
+        self.assertIn("v0.4.0", headings)
+        return "".join(body for _, body in sections[: headings.index("v0.4.0")])
+
+    def test_changelog_names_the_breaking_change_and_every_new_key(self):
+        headings = [h for h, _ in changelog_sections()]
+        # Every shipped tag has its own heading, newest first, under `## Unreleased`.
+        tagged = [h for h in headings if h.startswith("v")]
+        self.assertEqual(headings[0], "Unreleased")
+        self.assertEqual(tagged[-5:], ["v0.4.0", "v0.3.0", "v0.2.1", "v0.2.0", "v0.1.0"])
+        self.assertEqual(len(headings), len(set(headings)))
+        sections = dict(changelog_sections())
+        self.assertIn("**The card contract:**", sections["v0.4.0"])
+        self.assertIn("**New skill `cdv-notion`:**", sections["v0.4.0"])
+        self.assertIn("**New skill `cdv-kickoff`:**", sections["v0.3.0"])
+        self.assertNotIn("**New skill `cdv-kickoff`:**", sections["v0.4.0"])
+
+        text = self.release_text()
+        entries = [line for line in text.splitlines() if line.startswith("- ")]
+        breaking = [line for line in entries if line.startswith("- **Breaking")]
+        # The breaking change to verification: one round on every track.
+        self.assertTrue(
+            any(re.search(r"verification", e) and "`verify_rounds: 1`" in e and "every track" in e for e in breaking),
+            breaking,
+        )
+        self.assertRegex(text, r"track `urgent`")
+        def named(key):  # `key` or `key: <values>`
+            return re.search(r"`" + re.escape(key) + r"(`|:)", text)
+
+        missing = []
+        for key in NEW_RUN_PROFILE_KEYS + NEW_PROFILE_KEYS:
+            if not named(key):
+                missing.append(key)
+        for command in NEW_COMMANDS:
+            if command not in text:
+                missing.append(command)
+        for old, new in RENAMED_PROFILE_KEYS.items():
+            if not any(f"`{old}`" in e and f"`{new}`" in e for e in breaking):
+                missing.append(f"breaking rename {old} -> {new}")
+        # The schema's own diff against the previous tag, when that commit is in the clone.
+        shown = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "show", f"{PREVIOUS_TAG_COMMIT}:profile.schema.yaml"],
+            capture_output=True,
+            text=True,
+        )
+        if shown.returncode == 0:
+            before = schema_keys(shown.stdout)
+            now = schema_keys((REPO_ROOT / "profile.schema.yaml").read_text())
+            for key in sorted(now - before):
+                if not named(key):
+                    missing.append(f"{key} (new in profile.schema.yaml)")
+            for key in sorted(before - now):
+                if not any(f"`{key}`" in e for e in breaking):
+                    missing.append(f"{key} (gone from profile.schema.yaml, not named as breaking)")
+            self.assertEqual(sorted(now - before), sorted(NEW_PROFILE_KEYS))
+        self.assertEqual(missing, [])
+
+    def test_core_scripts_import_only_the_standard_library(self):
+        sources = list(python_sources())
+        # A module of the core itself (`run_common`, `harness_hook`, ...), imported beside its script.
+        local = {p.stem for _, p in sources if p.suffix == ".py"}
+        self.assertGreater(len(sources), 20)
+        foreign = []
+        for name, path in sources:
+            tree = ast.parse(path.read_bytes(), filename=name)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    modules = [alias.name for alias in node.names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    modules = [node.module]
+                else:
+                    continue
+                for module in modules:
+                    top = module.split(".")[0]
+                    if top in local or top == "__future__" or is_standard_library(top):
+                        continue
+                    foreign.append(f"{name}:{node.lineno}: {module}")
+        self.assertEqual(foreign, [])
+        # Door 7: no dependency manifest anywhere in the core.
+        self.assertEqual([n for n in core_files() if DEPENDENCY_FILES.search(n)], [])
 
 
 if __name__ == "__main__":
