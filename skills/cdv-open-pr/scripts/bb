@@ -30,7 +30,8 @@ Default destination branch of `pr create`: `default_branch` in .claude/harness/p
 does not apply them, nor the description template); with `--no-reviewers`, or `pr_reviewers: none`
 in the profile, it sends none. Descriptions get the Claude Code footer once. `merge` is the
 developer's own merge (the after-PR answer of a run), never a reviewer's approval.
-$BITBUCKET_API_URL replaces the API's base URL (tests point it at a local stub).
+`merge` waits up to $BB_MERGE_WAIT_SECONDS (default 60) for a merge the host finishes later, and a PR
+already merged is a success. $BITBUCKET_API_URL replaces the API's base URL (tests point it at a local stub).
 """
 import argparse
 import base64
@@ -41,6 +42,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -147,20 +149,33 @@ def call(method: str, path: str, body: dict | None = None, header: str | None = 
         sys.exit(f'{method} {path.split("?")[0]} -> {error.code}{hint}: {detail}')
 
 
+def merge_commit_of(pr: dict) -> str | None:
+    """The merge commit of a PR that is MERGED; None while it is not."""
+    return (pr.get('merge_commit') or {}).get('hash') if pr.get('state') == 'MERGED' else None
+
+
 def merge(number: int, strategy: str | None) -> str:
-    """Merge PR `number` and return its merge commit; exit 1 when the PR is not mergeable."""
+    """Merge PR `number` and return its merge commit; exit 1 when the PR is not mergeable. A merge the
+    host finishes a moment later (202, no commit in the answer) is polled for $BB_MERGE_WAIT_SECONDS
+    (default 60); a PR already MERGED with its commit (a rerun) is a success."""
     current = call('GET', f'/pullrequests/{number}')
+    if merge_commit_of(current):
+        return merge_commit_of(current)
     if current.get('state') != 'OPEN':
         sys.exit(f"#{number} is not mergeable: it is {current.get('state', 'in an unknown state')}")
     payload = {'type': 'pullrequest', 'close_source_branch': True}
     if strategy:
         payload['merge_strategy'] = strategy
     merged = call('POST', f'/pullrequests/{number}/merge', payload, refused=f'#{number} is not mergeable')
-    commit = (merged.get('merge_commit') or {}).get('hash')
-    if not commit:  # a merge the host finishes later answers without its commit: read the PR back
+    commit = merge_commit_of(merged) or (merged.get('merge_commit') or {}).get('hash')
+    deadline = time.monotonic() + float(os.environ.get('BB_MERGE_WAIT_SECONDS') or 60)
+    while not commit:  # a merge the host finishes later answers without its commit: read the PR back
         merged = call('GET', f'/pullrequests/{number}')
-        commit = (merged.get('merge_commit') or {}).get('hash')
-    if merged.get('state') != 'MERGED' or not commit:
+        commit = merge_commit_of(merged)
+        if commit or merged.get('state') not in ('OPEN', 'MERGED') or time.monotonic() >= deadline:
+            break
+        time.sleep(float(os.environ.get('BB_MERGE_POLL_SECONDS') or 2))
+    if not commit:
         sys.exit(f"#{number} is not merged yet ({merged.get('state', '?')}): read it back with `bb pr view {number}`")
     return commit
 

@@ -86,9 +86,15 @@ class StubApi:
                 match = re.fullmatch(repo + r"/pullrequests/(\d+)(/merge)?", path.split("?")[0])
                 if match:
                     number, merge = int(match.group(1)), bool(match.group(2))
-                    state = {7: "DECLINED"}.get(number, "OPEN")
+                    state = {7: "DECLINED", 10: "MERGED"}.get(number, "OPEN")
+                    if number == 8 and not merge and api.reads_after_merge(8) >= 2:
+                        state = "MERGED"  # the host finished the merge a moment after its answer
                     if not merge:
-                        return self.answer(200, pull_request(number, state))
+                        done = dict(pull_request(number, state), merge_commit={"hash": MERGE_HASH}) \
+                            if state == "MERGED" else pull_request(number, state)
+                        return self.answer(200, done)
+                    if number in (8, 11):  # 202: accepted, finished later by a task; no merge commit in the body
+                        return self.answer(202, {"type": "task_status"})
                     if number == 5:
                         merged = dict(pull_request(5, "MERGED"), merge_commit={"hash": MERGE_HASH})
                         return self.answer(200, merged)
@@ -112,6 +118,13 @@ class StubApi:
 
     def calls(self, method, fragment):
         return [r for r in self.requests if r[0] == method and fragment in r[1]]
+
+    def reads_after_merge(self, number):
+        """How many reads of the PR came after its merge POST (the request being answered counts)."""
+        seen = [i for i, r in enumerate(self.requests) if r[0] == "POST" and r[1].endswith(f"/{number}/merge")]
+        if not seen:
+            return 0
+        return len([r for r in self.requests[seen[0]:] if r[0] == "GET" and r[1].split("?")[0].endswith(f"/pullrequests/{number}")])
 
 
 class BbCase(HarnessTestCase):
@@ -202,6 +215,27 @@ class PullRequestTest(BbCase):
                 self.assertEqual(proc.stdout.strip(), "")
                 self.assertIn("not mergeable", proc.stderr)
         self.assertEqual(self.api.calls("POST", "/pullrequests/7/merge"), [])
+
+        # A merge the host finishes a moment later (202, no commit in the answer): the PR is polled
+        # for a bounded time and the commit printed once it is MERGED.
+        self.bb_env.update(BB_MERGE_WAIT_SECONDS="10", BB_MERGE_POLL_SECONDS="0.1")
+        proc = self.bb("pr", "merge", "8")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), MERGE_HASH)
+        self.assertEqual(len(self.api.calls("POST", "/pullrequests/8/merge")), 1)
+
+        # A merge that never finishes inside the wait: exit 1, "not merged yet", no commit.
+        self.bb_env.update(BB_MERGE_WAIT_SECONDS="0.5")
+        proc = self.bb("pr", "merge", "11")
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "")
+        self.assertIn("not merged yet", proc.stderr)
+
+        # A rerun after the merge went through: MERGED with its commit is success, and nothing is posted.
+        proc = self.bb("pr", "merge", "10")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout.strip(), MERGE_HASH)
+        self.assertEqual(self.api.calls("POST", "/pullrequests/10/merge"), [])
 
 
 # -- the after-PR answer ----------------------------------------------------------------------
