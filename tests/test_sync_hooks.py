@@ -13,6 +13,8 @@ OWN_POST_HOOK = {"matcher": "Edit", "hooks": [{"type": "command", "command": "./
 CARD_CHECK = f"{PROJECT_DIR_PREFIX}card-check"
 POST_MATCHER = "^(Bash|mcp__.+__notion-(update-page|create-pages))$"
 POST_EVENTS = ["PostToolUse", "PostToolUseFailure"]
+# The events past PreToolUse the core wires, all recorded under the lock's `hooks_by_event`.
+BY_EVENT = [*POST_EVENTS, "SessionStart"]
 
 
 def real_hooks_core():
@@ -258,7 +260,7 @@ class SyncHooksTest(HarnessTestCase):
         entry = {"type": "command", "command": CARD_CHECK, "timeout": 30}
         self.assertEqual(doc["PostToolUse"], [{"matcher": POST_MATCHER, "hooks": [entry]}])
         self.assertEqual(doc["PostToolUseFailure"], [{"matcher": "Bash", "hooks": [entry]}])
-        self.assertEqual(sorted(doc), sorted(["PreToolUse", *POST_EVENTS]))
+        self.assertEqual(sorted(doc), sorted(["PreToolUse", *BY_EVENT]))
         listed = subprocess.run(["git", "ls-files", "-s", "hooks/card-check"], cwd=REPO_ROOT, capture_output=True,
                                 text=True, check=True).stdout.split()
         self.assertEqual(listed[:1], ["100755"])
@@ -276,7 +278,9 @@ class SyncHooksTest(HarnessTestCase):
         self.assertEqual(hooks["PreToolUse"], [OWN_BASH_HOOK, *doc["PreToolUse"]])
         self.assertEqual(hooks["PostToolUse"], [OWN_POST_HOOK, *doc["PostToolUse"]])
         self.assertEqual(hooks["PostToolUseFailure"], doc["PostToolUseFailure"])
+        self.assertEqual(hooks["SessionStart"], doc["SessionStart"])
         self.assertTrue(is_executable(repo / ".claude/harness/hooks/card-check"))
+        self.assertTrue(is_executable(repo / ".claude/harness/hooks/harness-age"))
         self.commit_all(repo)
         self.assertIn("already at v0.2.0", self.sync(repo, core, "v0.2.0").stdout)
         self.sync(repo, core, "v0.2.1")
@@ -295,7 +299,8 @@ class SyncHooksTest(HarnessTestCase):
         hooks = self.settings(repo)["hooks"]
         self.assertNotIn("PostToolUseFailure", hooks)
         self.assertEqual(hooks["PostToolUse"], [OWN_POST_HOOK, *smaller["PostToolUse"]])
-        self.assertEqual(self.read_lock(repo)["hooks_by_event"], {"PostToolUse": smaller["PostToolUse"], "PostToolUseFailure": []})
+        self.assertEqual(self.read_lock(repo)["hooks_by_event"],
+                         {"PostToolUse": smaller["PostToolUse"], "PostToolUseFailure": [], "SessionStart": smaller["SessionStart"]})
 
     def test_an_entry_outside_the_shape_under_a_new_event_exits_1_and_writes_nothing(self):
         bad_entries = {
@@ -336,7 +341,7 @@ class SyncHooksTest(HarnessTestCase):
         lock = self.read_lock(repo)
         self.assertEqual(lock["schema"], 1)
         self.assertEqual(lock["hooks"], doc["PreToolUse"])
-        self.assertEqual(lock["hooks_by_event"], {event: doc[event] for event in POST_EVENTS})
+        self.assertEqual(lock["hooks_by_event"], {event: doc[event] for event in BY_EVENT})
 
     def test_lock_records_post_events_under_hooks_by_event(self):
         core = self.make_core()
@@ -347,7 +352,7 @@ class SyncHooksTest(HarnessTestCase):
         doc = real_hooks_core()
         self.assertEqual(lock["schema"], 1)
         self.assertEqual(lock["hooks"], doc["PreToolUse"])
-        self.assertEqual(lock["hooks_by_event"], {event: doc[event] for event in POST_EVENTS})
+        self.assertEqual(lock["hooks_by_event"], {event: doc[event] for event in BY_EVENT})
         verified = self.verify(repo)
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
 

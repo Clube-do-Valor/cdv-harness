@@ -348,5 +348,108 @@ class FailOpenTest(HookCase):
         self.assertEqual(sorted(p.name for p in self.hooks_dir.iterdir() if p.is_dir()), [])
 
 
+class HarnessAgeTest(HookCase):
+    """SessionStart hook: one line when the checkout's harness is older than the default branch's (D8)."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_profile("repo_name: app\ndefault_branch: main\n")
+        self.origin = self.tmp / "origin.git"
+        self.git(self.tmp, "init", "-q", "--bare", str(self.origin))
+        self.seed = self.tmp / "seed"
+        self.seed.mkdir()
+        self.git(self.seed, "init", "-q", "-b", "main")
+        self.publish("v0.4.0")
+        self.git(self.repo, "init", "-q", "-b", "main")
+        self.git(self.repo, "remote", "add", "origin", str(self.origin))
+        self.git(self.repo, "fetch", "-q", "origin")
+
+    def lock(self, ref):
+        return json.dumps({"schema": 1, "source": "https://example.com/acme/harness.git", "ref": ref}, indent=2) + "\n"
+
+    def publish(self, ref):
+        """The default branch of the remote now carries a lock at `ref`."""
+        (self.seed / ".claude").mkdir(exist_ok=True)
+        (self.seed / ".claude" / "harness.lock").write_text(self.lock(ref))
+        self.git(self.seed, "add", "-A")
+        self.git(self.seed, "commit", "-q", "-m", f"chore(harness): sync core {ref}")
+        self.git(self.seed, "push", "-q", str(self.origin), "main")
+
+    def checkout_at(self, ref, repo=None):
+        (repo or self.repo).joinpath(".claude", "harness.lock").write_text(self.lock(ref))
+
+    def start(self, payload=None):
+        event = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup", "cwd": str(self.repo)}
+        return self.hook("harness-age", event if payload is None else payload)
+
+    def assertQuiet(self, proc):
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+
+    def test_harness_age_warns_only_when_the_lock_is_older(self):
+        # Older: one warning line naming both versions.
+        self.checkout_at("v0.3.0")
+        older = self.start()
+        self.assertEqual(older.returncode, 0, older.stdout + older.stderr)
+        lines = [line for line in older.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 1, older.stdout)
+        self.assertIn("v0.3.0", lines[0])
+        self.assertIn("v0.4.0", lines[0])
+        self.assertIn("origin/main", lines[0])
+        self.assertEqual(older.stderr, "")
+        # Equal: nothing. Newer than the remote: nothing.
+        self.checkout_at("v0.4.0")
+        self.assertQuiet(self.start())
+        self.checkout_at("v0.10.0")
+        self.assertQuiet(self.start())
+
+        # No remote: nothing.
+        bare = self.tmp / "no-remote"
+        hooks = bare / ".claude" / "harness" / "hooks"
+        shutil.copytree(self.hooks_dir, hooks)
+        (bare / ".claude" / "harness" / "profile.yaml").write_text("repo_name: app\ndefault_branch: main\n")
+        self.git(bare, "init", "-q", "-b", "main")
+        self.checkout_at("v0.3.0", repo=bare)
+        alone = subprocess.run([str(hooks / "harness-age")], input="{}", text=True, capture_output=True,
+                               cwd=str(bare), env=self.env)
+        self.assertQuiet(alone)
+
+        # The hook reads the remote branch as last fetched and never fetches itself.
+        self.checkout_at("v0.4.0")
+        self.publish("v0.5.0")
+        self.assertQuiet(self.start())
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.assertIn("v0.5.0", self.start().stdout)
+
+        # With no default_branch in the profile, the remote's HEAD names the branch.
+        self.write_profile("repo_name: app\n")
+        self.git(self.repo, "remote", "set-head", "origin", "main")
+        self.assertIn("v0.5.0", self.start().stdout)
+
+        # Exit 0 on anything else: input that is not JSON, no lock, a lock that is not JSON, no profile.
+        self.assertEqual(self.start(payload="this is not json {").returncode, 0)
+        self.checkout_at("v0.5.0")
+        self.assertQuiet(self.start(payload="this is not json {"))
+        (self.repo / ".claude" / "harness.lock").write_text("not json\n")
+        self.assertQuiet(self.start())
+        (self.repo / ".claude" / "harness.lock").write_bytes(b"\xff\xfe not text")
+        self.assertQuiet(self.start())
+        self.assertEqual(self.start().stderr, "")
+        (self.repo / ".claude" / "harness.lock").unlink()
+        self.assertQuiet(self.start())
+        (self.repo / ".claude" / "harness" / "profile.yaml").unlink()
+        self.checkout_at("v0.3.0")
+        self.assertEqual(self.start().returncode, 0)
+        self.assertEqual(sorted(p.name for p in self.hooks_dir.iterdir() if p.is_dir()), [])
+
+        # Wired as a SessionStart hook of the core, through the project directory like the others.
+        core = json.loads((REPO_ROOT / "settings" / "hooks-core.json").read_text())
+        commands = [h["command"] for e in core["SessionStart"] for h in e["hooks"]]
+        self.assertEqual(commands, ['"$CLAUDE_PROJECT_DIR"/.claude/harness/hooks/harness-age'])
+        listed = subprocess.run(["git", "ls-files", "-s", "hooks/harness-age"], cwd=REPO_ROOT, capture_output=True,
+                                text=True, check=True).stdout.split()
+        self.assertEqual(listed[:1], ["100755"])
+
+
 if __name__ == "__main__":
     unittest.main()

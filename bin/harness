@@ -610,8 +610,18 @@ HOOK_COMMAND_RE = re.compile(re.escape(HOOK_COMMAND_PREFIX) + r"[A-Za-z0-9][A-Za
 
 # The hook events a core entry may sit under. The lock keeps PreToolUse under `hooks`, as v0.3.0
 # wrote it, and the others under `hooks_by_event` (door 5).
-HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
-POST_EVENTS = HOOK_EVENTS[1:]
+HOOK_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "SessionStart")
+POST_EVENTS = ("PostToolUse", "PostToolUseFailure")
+
+
+def lock_hooks_by_event(entries):
+    """The lock's `hooks_by_event`: the two post events always (as v0.4.0 wrote them, empty when
+    unwired), then every other event past PreToolUse that has entries (SessionStart)."""
+    out = {event: list(entries.get(event) or []) for event in POST_EVENTS}
+    for event in HOOK_EVENTS[1:]:
+        if event not in out and entries.get(event):
+            out[event] = list(entries[event])
+    return out
 # At user level a hook is reached through the config dir the session runs with (door 3).
 USER_HOOK_PREFIX = '"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/harness/hooks/'
 
@@ -928,7 +938,7 @@ def apply_sync(repo, profile, tree, tag, source_label, pr):
         core_deny,
         file_shas,
         core_hooks["PreToolUse"],
-        {event: core_hooks[event] for event in POST_EVENTS},
+        lock_hooks_by_event(core_hooks),
         core_env,
     )
 
@@ -1139,7 +1149,7 @@ def sync_user(tag, from_=None, source=None, config_dir=None):
             lock_path,
             lock_text(source_label, tag, tree.commit, tree_hash(files), "", paths, [], files,
                       hook_entries.get("PreToolUse", []),
-                      {event: hook_entries.get(event, []) for event in POST_EVENTS}).encode("utf-8"),
+                      lock_hooks_by_event(hook_entries)).encode("utf-8"),
         )
     info(f"installed {len(user_skills)} skills from {tag} into {config / 'skills'}")
     if hook_files:

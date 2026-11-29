@@ -10,10 +10,10 @@ It carries process only. Every fact of a repository — its commands, paths, PR 
 skills/cdv-*/            the house skills (SKILL.md + references/ + scripts/)
 rules/core/*.md          house path rules; `{app_dir}` in `paths:` is rewritten by sync
 references/*.md          shared references the skills and the house block point to
-hooks/                   hook scripts: PreToolUse (require-model, prod-ssh, suite-lock); PostToolUse and PostToolUseFailure (card-check)
+hooks/                   hook scripts: PreToolUse (require-model, prod-ssh, suite-lock); PostToolUse and PostToolUseFailure (card-check); SessionStart (harness-age)
 instructions/house.md    the house block written into the repository's instructions file
 settings/deny-core.json  permission deny rules merged into .claude/settings.json
-settings/hooks-core.json hook entries merged into .claude/settings.json, one key per event: PreToolUse, PostToolUse, PostToolUseFailure
+settings/hooks-core.json hook entries merged into .claude/settings.json, one key per event: PreToolUse, PostToolUse, PostToolUseFailure, SessionStart
 profile.schema.yaml      the variables a repository declares in its profile
 bin/harness              the tool: sync, verify, propose, catalog, release, lint, scan
 bin/verify.sh            the offline CI gate, vendored into each repository (as is every bin/ script but harness)
