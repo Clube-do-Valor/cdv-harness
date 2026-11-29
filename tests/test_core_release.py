@@ -272,21 +272,91 @@ class SkillProseTest(unittest.TestCase):
         self.assertRegex(text, re.compile(r"larger than small.{0,120}hands? (it )?off to `cdv-kickoff`", re.I))
         self.assertRegex(text, re.compile(r"invoke `cdv-kickoff`", re.I))
 
-    def test_finalize_gate_reads_validate_verification_or_capped(self):
+    def test_finalize_gate_reads_the_review_and_the_fix_pass(self):
+        # tlc-spec-lean 3.2.0 closes a feature with one review (review.md) and one fix pass (the
+        # `**Fix pass:** done` line beside the `**Review:**` line); its Verify phase is gone.
         text = one_line(skill("cdv-finalize"))
-        gate = re.search(r"Verifier gate.{0,1200}", text, re.I)
+        gate = re.search(r"Review gate \(`tlc-spec-lean` branches\).{0,1600}", text)
         self.assertIsNotNone(gate)
         gate = gate.group(0)
-        self.assertIn(".specs/features/<f>/verification.md", gate)
-        self.assertRegex(gate, r"`validate_verification\.py[^`]*`.{0,80}(exits? `?0`?|green)")
-        self.assertRegex(gate, re.compile(r"`capped`.{0,200}open items.{0,120}pull request description", re.I))
+        self.assertIn("`.specs/features/<f>/review.md`", gate)
+        self.assertRegex(gate, r"`\*\*Review:\*\*` line.{0,160}`\*\*Fix pass:\*\* done` line")
+        self.assertRegex(gate, r"`plan\.md`.{0,60}`request\.md`")
+        self.assertRegex(gate, r"`python3 \.claude/skills/tlc-spec-lean/scripts/check_commit\.py[^`]*`")
         self.assertRegex(gate, re.compile(r"otherwise.{0,80}refuse to commit", re.I))
+        self.assertRegex(gate, re.compile(r"no `review\.md`.{0,200}send the tlc review now.{0,120}\(`references/review\.md`\)", re.I))
+        self.assertRegex(gate, re.compile(r"no `\*\*Fix pass:\*\* done` line.{0,200}one fix pass", re.I))
+        for gone in ("validate_verification", "verification.md", "references/verify.md", "Verifier gate"):
+            self.assertNotIn(gone, text)
 
     def test_code_review_offers_apply_on_a_colleagues_branch_and_asks_before_push(self):
         text = one_line(skill("cdv-code-review"))
         self.assertRegex(text, re.compile(r"colleague's branch.{0,300}offer.{0,120}apply(ing)? the findings on that branch", re.I))
         self.assertRegex(text, re.compile(r"ask before pushing", re.I))
         self.assertNotRegex(text, re.compile(r"never\*\* routed to `cdv-apply-review`", re.I))
+
+
+TLC = REPO_ROOT / "skills" / "tlc-spec-lean"
+# Every script a 3.x copy of tlc-spec-lean shipped, and the artifacts its earlier copies wrote that
+# 3.2.0 no longer names. A house text that cites one of them must find it in the copy on disk, so
+# the next upstream copy that drops a file fails here instead of at a consumer's run.
+TLC_SCRIPTS = [
+    "check_commit.py",
+    "check_proofs.py",
+    "lean_config.py",
+    "lessons.py",
+    "selftest.py",
+    "validate_checks.py",
+    "validate_plan.py",
+    "validate_verification.py",
+]
+TLC_ARTIFACTS = ["verification.md", "checks.md", "proofs.md", "screens.md"]
+
+
+def house_files():
+    """The house skills, the shared references, the house block and the profile schema."""
+    for name in core_files():
+        if name.startswith("skills/tlc-spec-lean/"):
+            continue
+        if name.startswith(("skills/", "references/")) or name in ("profile.schema.yaml", "instructions/house.md"):
+            yield name
+
+
+class TlcSpecLeanCitationTest(unittest.TestCase):
+    maxDiff = None
+
+    def test_house_text_names_only_existing_tlc_spec_lean_files(self):
+        prose = "\n".join(
+            p.read_text(encoding="utf-8") for p in [TLC / "SKILL.md", *sorted((TLC / "references").glob("*.md"))]
+        )
+        missing, cited = [], 0
+        for name in house_files():
+            text = (REPO_ROOT / name).read_bytes().decode("utf-8", "replace")
+            for number, line in enumerate(text.splitlines(), 1):
+                where = f"{name}:{number}"
+                for rel in re.findall(r"skills/tlc-spec-lean/([\w./<>-]*)", line):
+                    rel = rel.rstrip(".")
+                    if "<" in rel:
+                        continue
+                    cited += 1
+                    if not (TLC / rel).exists():
+                        missing.append(f"{where}: skills/tlc-spec-lean/{rel}")
+                for script in TLC_SCRIPTS:
+                    if re.search(r"(?<![\w-])" + re.escape(script), line):
+                        cited += 1
+                        if not (TLC / "scripts" / script).is_file():
+                            missing.append(f"{where}: {script}")
+                for ref in re.findall(r"tlc-spec-lean`?[^|]{0,60}?references/([\w-]+\.md)", line):
+                    cited += 1
+                    if not (TLC / "references" / ref).is_file():
+                        missing.append(f"{where}: tlc-spec-lean references/{ref}")
+                for artifact in TLC_ARTIFACTS:
+                    if re.search(r"(?<![\w-])" + re.escape(artifact), line) and artifact not in prose:
+                        missing.append(f"{where}: {artifact} (tlc-spec-lean no longer writes it)")
+                if re.search(r"tlc-spec-lean`? Verifier|Verifier of `?tlc-spec-lean|Verify phase", line):
+                    missing.append(f"{where}: the Verifier of tlc-spec-lean (gone in 3.2.0)")
+        self.assertGreater(cited, 2)
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

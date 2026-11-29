@@ -299,7 +299,7 @@ variables:
   role_verifier:
     type: string
     required: false
-    description: Role of the Verifier child (never the builder).
+    description: Role of the child that runs the tlc review (`tlc-spec-lean`, Review phase; never the builder).
   role_reviewer:
     type: string
     required: false
