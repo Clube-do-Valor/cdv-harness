@@ -7,7 +7,7 @@
       "owner": "augusto-henriques",
       "description": "Triage and apply code-review findings on a feature branch. Takes findings from a <profile.pr_review_dir_prefix><TICKET>/ directory, pasted review comments, or the host's automatic reviewer, verifies each against the current code, classifies real / falso-positivo / fora-de-escopo, decides act-or-not with a one-line justification per finding, and applies the accepted ones on the SAME branch with one commit per finding (or per logical group). Triggers on \"check each finding against the code\", \"a code review has been made over this branch\", \"aplica os fixes do review\", \"triagem dos findings\", \"fix the nitpicks and commit\", or the hand-off from cdv-pr-review / cdv-code-review. Do NOT use to produce a review (use cdv-code-review or cdv-pr-review), for fixes that grow beyond finding-sized scope (start them with cdv-kickoff), or to push/merge (finalize owns the wrap-up).",
       "path": "skills/cdv-apply-review",
-      "contentHash": "3b1df279c7c59659b4ec37bf94542eee4add85383a78840f9074f8fa2733e6a8"
+      "contentHash": "1a149285dea6976224d2e0fd00be17cfda5c67987e54e04448203cf7f7a64bdc"
     },
     {
       "name": "cdv-code-review",
@@ -15,7 +15,7 @@
       "owner": "augusto-henriques",
       "description": "Single-pass code review of a feature branch, emitting paste-ready inline-comment files under <profile.pr_review_dir_prefix>[TICKET]/ (prose in the repository's UI language, verified file:line anchors, _summary.md + INDEX.md). Triggers on 'revise esse PR', 'gera os comentários do code review', 'review my branch before I open the PR'. Read-only — never edits source, never posts. Do NOT use for the multi-agent protocol (\"review PR with subagents\" → cdv-pr-review), debugging (cdv-debug), planning (cdv-kickoff/cdv-grilling), or PR/commit generation (cdv-finalize).",
       "path": "skills/cdv-code-review",
-      "contentHash": "900f17d380512a115defbd0a85c5f18c828115bd8c633e53be51c5c349b1c57e"
+      "contentHash": "2aec0843db1f209229a2e8503df5dad64f10fd179ef31533b4551e8e59c2b991"
     },
     {
       "name": "cdv-debug",
@@ -85,9 +85,9 @@
       "name": "cdv-kickoff",
       "version": "0.1.0",
       "owner": "augusto-henriques",
-      "description": "Start a feature or a fix larger than a one-liner with one command - read the request (a card link, a chat thread, a brief) and the repository, propose the run profile through its scripts (track small/medium/big, mode, chain, workspace, roles, optional steps), ask one question screen for medium and big work and none for small, write and validate the run profile, then run the chain (grilling, tlc-spec-lean plan, build and Verifier, review, fixes, browser QA, PR, pipeline, card) with no prompt per stage, stopping only where the profile says. Triggers on \"start this feature\", \"kickoff\", \"/cdv-kickoff\", \"começa essa feature\", \"vamos fazer esse card\", or a hand-off from cdv-debug or cdv-grilling. Do NOT use for a pure root-cause investigation with no build (cdv-debug), an open interview (cdv-grilling), a review of an existing branch (cdv-code-review), or a factory run (cdv-factory-small-feature).",
+      "description": "Start a feature or a fix larger than a one-liner with one command - read the request (a card link, a chat thread, a brief) and the repository, propose the run profile through its scripts (track small/medium/big, mode, chain, workspace, roles, optional steps), ask one question screen for medium and big work and none for small, write and validate the run profile, then run the chain (grilling, tlc-spec-lean plan, build, the tlc review and the code review together, one fix pass, browser QA, PR, pipeline, card) with no prompt per stage, stopping only where the profile says. Triggers on \"start this feature\", \"kickoff\", \"/cdv-kickoff\", \"começa essa feature\", \"vamos fazer esse card\", or a hand-off from cdv-debug or cdv-grilling. Do NOT use for a pure root-cause investigation with no build (cdv-debug), an open interview (cdv-grilling), a review of an existing branch (cdv-code-review), or a factory run (cdv-factory-small-feature).",
       "path": "skills/cdv-kickoff",
-      "contentHash": "1eca2e1e15cf90ad7717f5e7e62ed76e2be4b8a6290579e2ee2c1cdc1bde5a6d"
+      "contentHash": "c0a4630d0db9a842f9c7b19be7addb809135ee8cd355d7d21f0b0059a5301986"
     },
     {
       "name": "cdv-notion",

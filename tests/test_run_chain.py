@@ -3,9 +3,10 @@ the caps, the brief carries what a child needs, and the orchestrator text runs t
 
 import json
 import re
+import unittest
 
-from helpers import HarnessTestCase
-from test_kickoff_profile import VALID_RUN, SkillProse, script
+from helpers import REPO_ROOT, HarnessTestCase
+from test_kickoff_profile import VALID_RUN, SkillProse, script, sentences
 
 REFERENCES = ["module-opt-in.md", "naming-language.md", "production-safety.md", "qa-fixtures.md", "worktree-safe-commands.md"]
 TIME_RE = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"
@@ -302,7 +303,7 @@ class OrchestratorProseTest(SkillProse):
 
     def test_capped_verifier_items_go_to_the_pr_tagged(self):
         self.assertSentence(r"`capped`", r"open item", r"`defect`", r"`proof-gap`", r"pull request description")
-        self.assertSentence(r"`capped`", r"(continue|go on) to the review")
+        self.assertSentence(r"`capped`", r"(continue|go on) to the QA")
 
     def test_stops_before_external_send_production_write_or_deploy(self):
         self.assertSentence(
@@ -318,3 +319,36 @@ class OrchestratorProseTest(SkillProse):
 
     def test_delegate_tool_none_runs_native_subagents_on_the_role_model(self):
         self.assertSentence(r"`profile\.delegate_tool`", r"`none`", r"native subagent", r"model of the role|role's model")
+
+
+# The house skills that describe the review pass of a run, and the sentences each must hold.
+REVIEW_PASS_SKILLS = ["cdv-kickoff", "cdv-apply-review", "cdv-code-review"]
+REVIEW_PASS_SENTENCES = [
+    (r"after the build", r"one tlc review", r"one code review", r"same commit"),
+    (r"one fixer", r"both lists"),
+    (r"no second review",),
+]
+# What the text of one review pass never says: a Verifier that runs again, a review after the fixes.
+SECOND_REVIEW = [
+    r"`verify` starts again",
+    r"verif\w* (round|runs?|starts?) again",
+    r"review (runs|starts) again",
+    r"(re-?run|repeat) the (verifier|review)",
+]
+
+
+class ReviewPassProseTest(unittest.TestCase):
+    def test_skills_describe_one_review_pass_then_one_fixer(self):
+        for name in REVIEW_PASS_SKILLS:
+            text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+            parts = sentences(text)
+            for patterns in REVIEW_PASS_SENTENCES:
+                with self.subTest(skill=name, sentence=patterns):
+                    regexes = [re.compile(p, re.I) for p in patterns]
+                    self.assertTrue(
+                        [s for s in parts if all(r.search(s) for r in regexes)],
+                        f"no sentence of {name}/SKILL.md holds all of {patterns}",
+                    )
+            for pattern in SECOND_REVIEW:
+                with self.subTest(skill=name, never=pattern):
+                    self.assertEqual([s for s in parts if re.search(pattern, s, re.I)], [])

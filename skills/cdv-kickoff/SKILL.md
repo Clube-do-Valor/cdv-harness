@@ -5,7 +5,8 @@ description: >
   a chat thread, a brief) and the repository, propose the run profile through its scripts (track
   small/medium/big, mode, chain, workspace, roles, optional steps), ask one question screen for
   medium and big work and none for small, write and validate the run profile, then run the chain
-  (grilling, tlc-spec-lean plan, build and Verifier, review, fixes, browser QA, PR, pipeline, card)
+  (grilling, tlc-spec-lean plan, build, the tlc review and the code review together, one fix pass,
+  browser QA, PR, pipeline, card)
   with no prompt per stage, stopping only where the profile says. Triggers on "start this feature",
   "kickoff", "/cdv-kickoff", "começa essa feature", "vamos fazer esse card", or a hand-off from
   cdv-debug or cdv-grilling. Do NOT use for a pure root-cause investigation with no build
@@ -134,10 +135,10 @@ You are the orchestrator. The chain is the run profile's `chain`, in its order:
 | `research` | a child | `research` | `cdv-research-round` |
 | `grilling` | this session, with the developer | `orchestrator` | `cdv-grilling`, from the request and `signals.json` |
 | `plan` | this session | `orchestrator` | `tlc-spec-lean`, Plan phase, ending at the stop `plan-approval` |
-| `build` | a child (`builder: child`), or this session (`builder: inline`) | the run profile's `builder_role` | `tlc-spec-lean`, Checks and Build phases (with no plan: the change and its regression test) |
-| `verify` | a fresh child, never the author | `verifier` | `tlc-spec-lean`, Verify phase |
-| `review` | a fresh child | `reviewer` | `cdv-code-review`, bugs and regressions only |
-| `fix` | a child | `fixer` | `cdv-apply-review`, one commit per finding |
+| `build` | a child (`builder: child`), or this session (`builder: inline`) | the run profile's `builder_role` | `tlc-spec-lean`, Build phase (with no plan: the change and its regression test) |
+| `verify` | a fresh child, never the author | `verifier` | `tlc-spec-lean`, Review phase: the tlc review, once |
+| `review` | a fresh child, at the same time as `verify` | `reviewer` | `cdv-code-review`, bugs and regressions only, once |
+| `fix` | one child, after both reviews | `fixer` | `cdv-apply-review`, both lists, one commit per finding |
 | `qa` | a child | `qa` | `cdv-qa` |
 | `finalize` | this session | `orchestrator` | `cdv-finalize`, which opens the pull request through `cdv-open-pr` |
 | `watch` | this session | `orchestrator` | `watch_pipeline.py`, through `cdv-finalize` |
@@ -154,7 +155,7 @@ For each stage:
 3. Start the child with `profile.delegate_tool`, naming the provider, the model and the effort of
    the target. Where `profile.delegate_tool` is `none`, run each child stage as a native subagent on the model of the role (the `model` of `role_target.py`), never on an inherited model.
 4. When the stage's result is back and its gate is green, `run_status.py done <stage> --child <id>`.
-   With no review finding, record `fix` as started and done at once.
+   With no finding in either review, record `fix` as started and done at once.
 
 Rules of the run:
 
@@ -165,7 +166,7 @@ Rules of the run:
 - When the plan holds more than one delivery that could ship alone, or more than about a week and a half of work, say so at the plan stop and leave the split to the developer.
 - When the `ticket` stage ends, `card_contract.py check <card>` (in `cdv-notion-ticket/scripts/`) has exited `0`, or its findings are in the run's final report.
 - When the approved plan lists a one-way door in its `Landing` table, switch the run profile to `builder_role: builder_risk` (and validate it again) before you dispatch the builder.
-- After a Verifier round with findings, a builder or fixer child closes them and `verify` starts again. When `run_status.py start verify` exits `3` and marks the stage `capped` with findings open, write each open item, tagged `defect` or `proof-gap`, into the pull request description and continue to the review.
+- After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
 - While the developer is away, stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says.
 - The only external records a run creates unattended are its own test records (`unattended: own-test-records`), named with `profile.qa_test_marker` and deleted at the end.
 - A child that dies (memory, usage limit, restart) leaves its stage `running`: `run_status.py retry <stage> --child <new id>` and start one resume child with the status and its brief. `retry` takes only a `running` stage (a `done` stage or another Verifier round exits `3`), and the third retry of a stage exits `3`: stop and report.
