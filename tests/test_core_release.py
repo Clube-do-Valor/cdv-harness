@@ -249,6 +249,22 @@ class HouseBlockTest(unittest.TestCase):
             with self.subTest(present=present):
                 self.assertRegex(text, re.compile(present, re.I))
 
+    def test_house_block_names_the_wait_tool_through_the_profile(self):
+        text = one_line(house_text())
+        waiting = re.search(r"\*\*Waiting:\*\*(.*?)(?= - \*\*|$)", text)
+        self.assertIsNotNone(waiting)
+        rule = waiting.group(1)
+        self.assertRegex(rule, r"never `sleep N`")
+        self.assertRegex(rule, r"wait tool named in `profile\.wait_tool`")
+        self.assertRegex(rule, r"`profile\.wait_tool` missing or `none`")
+        # The block names no host tool of its own: the wait tool is the profile's value.
+        self.assertNotRegex(rule, r"`Monitor`|mcp__")
+        schema = load_tool().parse_schema_text((REPO_ROOT / "profile.schema.yaml").read_text())
+        entry = schema["variables"]["wait_tool"]
+        self.assertEqual((entry["type"], entry["required"]), ("string", False))
+        self.assertRegex(entry["description"], r"default `none`")
+        self.assertNotIn("mcp__", entry["description"])
+
 
 class SkillProseTest(unittest.TestCase):
     def test_debug_hands_a_larger_fix_to_kickoff(self):

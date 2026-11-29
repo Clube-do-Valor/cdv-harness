@@ -13,7 +13,7 @@ The code is the source of truth. What it cannot hold — external contracts, agr
 
 ### Session hygiene
 
-- **Waiting:** never `sleep N` in Bash. One `Monitor` per long-running process; when it expires, re-arm it and say so.
+- **Waiting:** never `sleep N` in Bash. Wait on a long-running process with the host's wait tool named in `profile.wait_tool` (set in the local profile file of the machine), one per process; when it expires, re-arm it and say so. With `profile.wait_tool` missing or `none`, start the process in the background, end the turn, and read its output when the session is woken again.
 - **Automatic notifications** (a fork source, a notification for a waiter that was killed, a teammate idle notice) carry no user text. Answer with one line at most, or not at all. Never re-explain the session state or ask the pending question again — the user did not speak.
 - **Chrome MCP:** text before pixels. `get_page_text`/`read_page` first; screenshot only when layout matters; never navigate to or capture a `chrome-extension://` URL (the extension cannot see it). Heavy single-page apps freeze the renderer under repeated screenshots — one screenshot, then text tools.
 - **Production** is read only through `.claude/harness/bin/prod-read` (the `cdv-prod` skill): a free-form `ssh` to a host of the profile's `prod_hosts` is blocked by the `prod-ssh` hook.

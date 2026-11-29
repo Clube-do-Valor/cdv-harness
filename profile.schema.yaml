@@ -310,6 +310,10 @@ variables:
     type: string
     required: false
     description: Name of the host tool that starts a child on another account or model (for example an MCP tool `mcp__<server>__<tool>`); `none` runs each child as a native subagent on the role's model.
+  wait_tool:
+    type: string
+    required: false
+    description: Name of the host tool a session waits on a long-running process with (one per process, re-armed when it expires), set per machine in the local profile file; default `none` - the process runs in the background and the session reads its output when woken.
 
   # Production reads (cdv-prod, .claude/harness/bin/prod-read and the prod-ssh hook)
   prod_ssh_target:
