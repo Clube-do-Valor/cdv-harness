@@ -9,8 +9,14 @@
 works out what kind of card it is (task card, form ticket, project page, or not a card), which
 moment its status puts it in, and prints one line per rule it breaks:
 `<rule>: <what is wrong>. <what to write>`. Nothing is printed for a clean card, a page that is not
-a card, a card created before the pattern's start day (`since`) or a card of someone else, unless
+a card, a card created before the pattern's start day or a card of someone else, unless
 `--body-replaced` says the write just replaced its whole body.
+
+A task card has two layouts, told apart by the day it was created. One created on or after `since`
+opens on `## Resumo` and keeps `## Pedido` and `## Entrega` inside the toggle `Para o agente`. One
+created before `since` is held to the layout it was written in (`## Pedido`, `## Entrega`,
+`## Fechamento`), and never to the new one; before `old_layout_since`, the day the pattern
+started, it is not judged at all.
 
 A page whose body the client could not read whole (the read is marked `truncated`) has its properties
 judged and nothing of its body judged, pinned or compared; one line on stderr says so, and it is not a
@@ -24,8 +30,8 @@ card-contract.json beside this script; a key of the same role under "card" in
 ~/.config/cdv-notion/config.json replaces a default, for example
 {"card": {"status": {"pull_request_open": "Em revisão"}, "since": "2026-12-01"}}.
 
-The request zone of a card (the text from `## Pedido` to `## Entrega`, or the content of a
-project's request toggle) is pinned as a sha256 digest under the client's cache directory, never as
+The request zone of a card (the text from `## Pedido` to `## Entrega`, inside the toggle or not, or
+the content of a project's request toggle) is pinned as a sha256 digest under the client's cache directory, never as
 text; a later change is the finding `request-changed` until `accept-request` pins the new text.
 """
 
@@ -114,10 +120,11 @@ def names(settings=None):
     if override is None:
         return defaults
     merged = merge(defaults, override, "card")
-    try:
-        datetime.date.fromisoformat(merged["since"])
-    except ValueError:
-        raise Stop(USAGE, f"card.since must be a date YYYY-MM-DD, got {merged['since']!r}")
+    for day in ("since", "old_layout_since"):
+        try:
+            datetime.date.fromisoformat(merged[day])
+        except ValueError:
+            raise Stop(USAGE, f"card.{day} must be a date YYYY-MM-DD, got {merged[day]!r}")
     return merged
 
 
@@ -374,11 +381,14 @@ def heading(line, level=None):
     return len(match.group(1)), plain(match.group(2).rstrip("#"))  # its closing marks dropped
 
 
+def is_h2(line, title):
+    found = heading(line, 2)
+    return bool(found) and fold(found[1]) == fold(title)
+
+
 def h2_index(lines, title):
-    wanted = fold(title)
     for index, line in enumerate(lines):
-        found = heading(line, 2)
-        if found and fold(found[1]) == wanted:
+        if is_h2(line, title):
             return index
     return None
 
@@ -415,7 +425,8 @@ def item_words(line):
 
 
 def placeholders():
-    """The list items of the skeletons as they stand before anybody fills them."""
+    """The list items of the skeletons as they stand before anybody fills them (those of the layout
+    before `since` are the form closing's and the delivery's, still printed)."""
     texts = (skeleton["text"] for skeleton in data()["skeletons"].values())
     return {item_words(line) for text in texts for line in text.splitlines() if LIST_ITEM.match(line) and "<" in line}
 
@@ -461,7 +472,8 @@ def items_rule(found, rule, where, items, bounds, fix):
 
 def request_span(lines):
     """(first, end) line indexes of the request zone: from `## Pedido` to `## Entrega` (or to
-    `## Fechamento`, or the end), the heading included; None when there is no `## Pedido`."""
+    `## Fechamento`, or the closing tag of the toggle that holds it, or the end), the heading included;
+    None when there is no `## Pedido`."""
     start = h2_index(lines, "Pedido")
     if start is None:
         return None
@@ -470,10 +482,14 @@ def request_span(lines):
         index = h2_index(lines, title)
         if index is not None and index > start:
             end = min(end, index)
+    for _, _, first, after in toggle_spans(lines):
+        if first < start < after:
+            end = min(end, after - 1)
     return start, end
 
 
 TOGGLE_OPEN = re.compile(r"^<toggle(?:\s[^>]*)?>$")
+AGENT_TOGGLE = "Para o agente"
 
 
 def toggles(lines):
@@ -507,6 +523,26 @@ def toggle_spans(lines):
         found.append((plain(re.sub(r"<[^>]+>", "", tagged + end) + rest), children, index, cursor + 1))
         index = cursor + 1
     return found
+
+
+def agent_span(lines):
+    """The line indexes the toggle `Para o agente` runs over, its tags included; None when there is none."""
+    wanted = fold(AGENT_TOGGLE)
+    return next((range(first, end) for title, _, first, end in toggle_spans(lines) if fold(title) == wanted), None)
+
+
+def agent_lines_flush(lines):
+    """The lines with what the toggle `Para o agente` holds moved back to the margin, when a read gives
+    it indented: a list item is one at the start of its line."""
+    wanted, out = fold(AGENT_TOGGLE), list(lines)
+    for title, children, _, _ in toggle_spans(lines):
+        inside = [index for index in children if lines[index].strip()]
+        if fold(title) != wanted or not inside:
+            continue
+        depth = min(len(lines[index]) - len(lines[index].lstrip(" \t")) for index in inside)
+        for index in inside:
+            out[index] = lines[index][depth:]
+    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -589,8 +625,9 @@ class Card:
         self.markdown = body.get("markdown") or ""
         self.whole = not body.get("truncated")
         self.names = names_map
-        self.lines = body_lines(self.markdown)
+        self.lines = agent_lines_flush(body_lines(self.markdown))
         self.kind = None
+        self.new_layout = False
 
     @property
     def id(self):
@@ -642,7 +679,8 @@ def classify(card):
     return None
 
 
-def before_since(card):
+def created_before(card, day):
+    """True when the card was created before that day (UTC); a card with no readable date was not."""
     created = card.page.get("created_time") or ""
     try:
         when = datetime.datetime.fromisoformat(created.replace("Z", "+00:00"))
@@ -650,7 +688,17 @@ def before_since(card):
         return False
     if when.tzinfo is not None:
         when = when.astimezone(datetime.timezone.utc)
-    return when.date() < datetime.date.fromisoformat(card.names["since"])
+    return when.date() < datetime.date.fromisoformat(day)
+
+
+def before_the_pattern(card):
+    """True for a card created before either layout started: it is not judged."""
+    return created_before(card, min(card.names["since"], card.names["old_layout_since"]))
+
+
+def in_new_layout(card):
+    """True for a card created on or after `since`: it is held to the layout that opens on `## Resumo`."""
+    return not created_before(card, card.names["since"])
 
 
 def me():
@@ -900,6 +948,10 @@ def delivery_rules(card, found):
     if objective is None or not objective[1]:
         found.add("objective", "`**Objetivo:**` is missing from `## Entrega` or has no text after it",
                   "Write `**Objetivo:** <one sentence>` as the first line of `## Entrega`")
+    done_when_rule(delivery, found)
+
+
+def done_when_rule(delivery, found):
     done_when = label_line(delivery, "Pronto quando")
     low, high = limits()["done_when"]
     if done_when is None:
@@ -910,9 +962,87 @@ def delivery_rules(card, found):
                    f"Keep {low} to {high} criteria someone can observe; a larger delivery is another card")
 
 
+def not_started(card):
+    value = prop(card.page, card.names["tasks"]["properties"]["status"])
+    return bool(value) and fold(value) == fold(card.names["status"]["not_started"])
+
+
+def reader_rules(card, found, rank):
+    """The rules of the layout a person reads: `## Resumo` first, with `**Problema:**` from the request
+    moment and `**O que muda:**` from the plan moment; `## Pedido` and `## Entrega` inside the toggle
+    `Para o agente`; nothing of the layout before it."""
+    lines, theirs, toggle = card.lines, request_lines(card), agent_span(card.lines)
+    own = [(index, line) for index, line in enumerate(lines) if index not in theirs]
+    resumo = next((index for index, line in own if is_h2(line, "Resumo")), None)
+    first = next((index for index, line in enumerate(lines) if line.strip()), None)
+    if resumo is None:
+        found.add("reader-zone", "the card has no `## Resumo` zone",
+                  "Open the card with `## Resumo`, with the labels of `card_contract.py skeleton task`")
+    elif resumo != first:
+        found.add("reader-zone", "`## Resumo` is not the first thing on the card",
+                  "Move `## Resumo` to the top: a person reads it before anything else")
+    reader = zone(lines, resumo) if resumo is not None else []
+    problem = label_line(reader, "Problema")
+    if problem is None or not problem[1]:
+        found.add("problem", "`**Problema:**` is missing from `## Resumo` or has no text after it",
+                  "Write `**Problema:**` in plain words, with only what the request, its comments and the code say")
+    pedido, entrega = h2_index(lines, "Pedido"), h2_index(lines, "Entrega")
+    outside = [f"`## {title}`" for title, index in (("Pedido", pedido), ("Entrega", entrega))
+               if index is not None and (toggle is None or index not in toggle)]
+    if outside:
+        found.add("agent-toggle", f"{' and '.join(outside)} {'are' if len(outside) > 1 else 'is'} outside the toggle "
+                  f"`{AGENT_TOGGLE}`", f"Move {'them' if len(outside) > 1 else 'it'} into the toggle `{AGENT_TOGGLE}`, "
+                  "below `## Resumo`, without changing a word of the request")
+    if label_line([line for _, line in own], "Objetivo") is not None:
+        found.add("old-layout", "the card holds `**Objetivo:**`, which left the card",
+                  "Delete that line: the summary property and `**O que muda:**` say it")
+    asked = range(pedido, entrega) if None not in (pedido, entrega) else ()  # a heading of who asked, as `closings` reads it
+    if any(is_h2(line, "Fechamento") for index, line in own if index not in asked):
+        found.add("old-layout", "the card holds `## Fechamento`, which left the card",
+                  "Move its items under `**O que muda:**` in `## Resumo` and delete the heading")
+    if rank < RANKS["in_progress"]:
+        return
+    low, high = limits()["what_changes"]
+    changes = label_line(reader, "O que muda")
+    if changes is None:
+        found.add("what-changes", "`**O que muda:**` is missing from `## Resumo`",
+                  f"Write `**O que muda:**` followed by {low} to {high} list items: what changes for who asked")
+    else:
+        items_rule(found, "what-changes", "`**O que muda:**`", items_after(reader, changes[0]), (low, high),
+                   f"Keep {low} to {high} items: what changes for who asked, and `Fora do código:`")
+    if pedido is None:
+        found.add("request-zone", "the card has no `## Pedido` zone",
+                  f"Put the request as it arrived, in the words of who asked, under `## Pedido` in the toggle `{AGENT_TOGGLE}`")
+    if entrega is None:
+        found.add("delivery-zone", "the card has no `## Entrega` zone",
+                  "Write `## Entrega` after `## Pedido` with the labels of `card_contract.py skeleton task`")
+    elif pedido is not None and entrega < pedido:
+        found.add("delivery-zone", "`## Entrega` is above `## Pedido`", "Move `## Entrega` below the request")
+    delivery = zone(lines, entrega) if entrega is not None else []
+    done_when_rule(delivery, found)
+    plans_rule(delivery, found)
+
+
+def plans_rule(delivery, found):
+    """`**Plano:**` takes one page per repository of `**Onde:**`: a plan is one run in one repository."""
+    plan, where = label_line(delivery, "Plano"), label_line(delivery, "Onde")
+    if plan is None:
+        return
+    pages = len(re.findall(r"<mention[\s>]|\]\(", delivery[plan[0]], re.I))
+    repositories = max(1, len([name for name in (where[1] if where else "").split(",") if name.strip()]))
+    if pages > repositories:
+        found.add("plan", f"`**Plano:**` mentions {pages} pages and `**Onde:**` names {repositories} "
+                  f"{'repository' if repositories == 1 else 'repositories'}",
+                  "Keep one plan page per repository, and name each repository in `**Onde:**`")
+
+
 def people_rules(card, found):
+    """The people and the type a task owes. In the layout a person reads, a card of a project owes no
+    requester: when the project's owner asked, the project already says who."""
     props = card.names["tasks"]["properties"]
     for role in ("assignee", "requester", "type"):
+        if role == "requester" and card.new_layout and filled(prop(card.page, props["project"])):
+            continue
         if not filled(prop(card.page, props[role])):
             found.add("people" if role != "type" else "type", f"the property '{props[role]}' is empty",
                       f"Set it: `notion update {card.ref} --set '{props[role]}=<value>'`")
@@ -1052,15 +1182,18 @@ def judge(card):
             project_rules(card, found)
         return found.items
     rank = rank_of(card)
+    reader = card.kind == "task" and card.new_layout
+    if reader and card.whole and (rank or not_started(card)):
+        reader_rules(card, found, rank)
     if rank >= RANKS["in_progress"] and card.kind == "task":
-        if card.whole:
+        if card.whole and not reader:
             delivery_rules(card, found)
         people_rules(card, found)
     if rank >= RANKS["pull_request_open"]:
         if card.whole:
             pr_link_rule(card, found)
         pull_request_properties(card, found, rank)
-        if card.whole:
+        if card.whole and not reader:
             closing_rule(card, found, rank)
     return found.items
 
@@ -1092,6 +1225,7 @@ def load_card(ref):
         return None
     card = Card(ref, fetched, names_map)
     card.kind = classify(card)
+    card.new_layout = in_new_layout(card)
     return card
 
 
@@ -1107,7 +1241,7 @@ def cmd_check(args):
     if card is None or card.kind is None:
         items = []
     elif not (args.body_replaced or any(card.named_by(ref) for ref in args.body_replaced_of)) \
-            and (before_since(card) or someone_elses(card)):
+            and (before_the_pattern(card) or someone_elses(card)):
         items = []
     else:
         if not card.whole:

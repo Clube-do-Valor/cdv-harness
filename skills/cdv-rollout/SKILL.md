@@ -52,7 +52,7 @@ judge approved (`approved_by: judge`), nothing here runs: the merge waits for th
 
 ## Step 1 - The event moves the card
 
-When the developer says the pull request merged or deployed, call the closing moment of `cdv-notion-ticket`: `## Fechamento` with 1 to 3 items and the status of that event.
+When the developer says the pull request merged or deployed, call the closing moment of `cdv-notion-ticket`: `**O que muda:**` rewritten as 1 to 3 items of what changed, and the status of that event.
 
 - The card is the one the pull request's `🏷️ Ticket` section links; with `profile.ticket_system`
   `none` there is no card. While the card lists a pull request of another repository that has

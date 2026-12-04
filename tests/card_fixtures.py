@@ -28,8 +28,9 @@ DS_TASKS, DB_TASKS = uid(0xC51), uid(0xC1)
 DS_PROJECTS, DB_PROJECTS = uid(0xC52), uid(0xC2)
 DS_SPRINTS, DB_SPRINTS = uid(0xC53), uid(0xC3)
 DS_WIKI, DB_WIKI = uid(0xC54), uid(0xC4)
-CREATED = "2026-11-20T10:00:00.000Z"
-SINCE = "2026-11-01"
+CREATED = "2026-11-20T10:00:00.000Z"  # before the contract's `since`: a card of the layout before it
+CREATED_NEW = "2026-12-10T10:00:00.000Z"  # on or after it: a card of the layout a person reads
+SINCE = "2026-11-01"  # the tests' `old_layout_since`
 ME = "ana@example.com"
 NOBODY_KNOWN = {"object": "user", "id": uid(0xA9)}  # a person whose e-mail the token cannot read
 
@@ -70,6 +71,7 @@ def tasks_schema():
         "Type": {"id": "ty", "name": "Type", "type": "select",
                  "select": {"options": [option(n, i) for i, n in enumerate(["Tarefa", "Bug"])]}},
         "Email": {"id": "em", "name": "Email", "type": "email", "email": {}},
+        "Project": {"id": "pj", "name": "Project", "type": "relation", "relation": {"data_source_id": DS_PROJECTS}},
         "Created time": {"id": "ct", "name": "Created time", "type": "created_time", "created_time": {}},
     }
 
@@ -127,10 +129,11 @@ def people(*who):
 
 
 def task(n, body="", status="In progress", assignee=(ANA,), requester=(BRUNO,), type_="Tarefa", email=None,
-         pr=None, summary=None, created=CREATED, name=None):
+         pr=None, summary=None, created=CREATED, name=None, project=None):
     identifier = uid(0x7000 + n)
     name = name or f"Synthetic task {n}"
     props = {
+        "Project": {"id": "pj", "type": "relation", "relation": [{"id": project}] if project else []},
         "Task name": {"id": "title", "type": "title", "title": text(name)},
         "Task ID": {"id": "tid", "type": "unique_id", "unique_id": {"prefix": PREFIX, "number": n}},
         "Status": {"id": "st", "type": "status", "status": {"id": "s", "name": status, "color": "default"} if status else None},

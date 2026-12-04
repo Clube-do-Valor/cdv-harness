@@ -49,7 +49,7 @@ class HookCase(unittest.TestCase):
         self.state = self.tmp / "state.json"
         self.client = cf.write_fake_client(claude / "skills" / "cdv-notion" / "scripts" / "notion", self.state)
         self.fake = cf.CardNotion()
-        self.config({"me": ME, "card": {"since": cf.SINCE}})
+        self.config({"me": ME, "card": {"old_layout_since": cf.SINCE}})
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE_", "NOTION_"))}
         self.env.update({"HOME": str(self.home), "NOTION_API_TOKEN": TOKEN})
         self.session = "s-" + uuid.uuid4().hex[:8]

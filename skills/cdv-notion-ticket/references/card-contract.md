@@ -14,14 +14,18 @@ The names of the workspace (data sources, properties, statuses, toggles) are the
 `scripts/card-contract.json`; this file calls them by role (the summary property, the pull request
 open status). A machine replaces a default with a key of the same role under `card` in
 `~/.config/cdv-notion/config.json`, for example `{"card": {"status": {"pull_request_open": "Em revisão"}}}`.
-The map's `since` is the day the pattern starts: a card created before it is never judged, unless a
-write replaces its whole body.
+
+The map holds two days. `since` is the day the layout below starts: a task card created on or after
+it opens on `## Resumo`. A task card created before `since` is held to the layout it was written in
+([The layout before `since`](#the-layout-before-since)) and never to the one below.
+`old_layout_since` is the day the pattern started: a card created before both days is never judged,
+unless a write replaces its whole body.
 
 ## The three kinds of card
 
 | Kind | What tells it | Zones, in order |
 | --- | --- | --- |
-| Task card | a page of the tasks source that is not a form ticket | `## Pedido`, `## Entrega`, `## Fechamento` |
+| Task card | a page of the tasks source that is not a form ticket | `## Resumo`, then the toggle `Para o agente` holding `## Pedido` and `## Entrega` |
 | Form ticket | a page of the tasks source whose form e-mail property is filled and whose body has no `## Pedido` | the form's own sections, as the form wrote them, then `## Fechamento` |
 | Project page | a page of the projects source | the request toggle, the current toggle, the checklist toggle |
 
@@ -29,15 +33,27 @@ Any other page (a plan page under a task, a sprint, a page of another source) is
 
 ### Task card
 
+The card opens on the part a person reads; what an agent works from is one click away, folded.
+
+- `## Resumo` is the first thing on the card and holds the labels `**Problema:**`, `**O que muda:**`
+  and `**Telas:**`, in that order. `**Problema:**` says in plain words what the thing is, what was
+  wrong, who it affected and how it was found. It says only what the request, its comments and the
+  code say: what they do not say is left out, never guessed. `**O que muda:**` is followed by 1 to 3
+  list items: what will change for who asked, rewritten at the closing as what changed, with
+  `Fora do código:` for what was done or is pending outside the code. `**Telas:**` holds the
+  screenshots of the QA.
+- The toggle `Para o agente` holds `## Pedido` and `## Entrega`, in that order.
 - `## Pedido` holds the request as it arrived, in the words of who asked. It is never rewritten: a
   body someone else wrote goes under `## Pedido` without changing a word.
-- `## Entrega` holds the labels `**Objetivo:**`, `**Pronto quando:**`, `**Fora desta entrega:**`,
-  `**Onde:**`, `**Plano:**` and `**PRs:**`, in that order. `**Objetivo:**` is one sentence.
-  `**Pronto quando:**` is followed by 1 to 5 list items someone can observe. `**Plano:**` mentions the
-  child page that holds the approved plan; a card with no plan has no `**Plano:**` line.
-  `**PRs:**` lists every pull request as `<repository> #<n>`, separated by ` · `.
-- `## Fechamento` holds 1 to 3 list items: what changed for who asked, and `Fora do código:` for what
-  was done or is pending outside the code.
+- `## Entrega` holds the labels `**Pronto quando:**`, `**Fora desta entrega:**`, `**Onde:**`,
+  `**Plano:**` and `**PRs:**`, in that order. `**Pronto quando:**` is followed by 1 to 5 list items
+  someone can observe. `**Plano:**` mentions the child page that holds the approved plan; a card with
+  no plan has no `**Plano:**` line. A delivery in two repositories is one card with one plan and one
+  pull request per repository: `**Plano:**` takes one page mention per repository named in
+  `**Onde:**`, separated by ` · `. `**PRs:**` lists every pull request as `<repository> #<n>`,
+  separated by ` · `.
+- `**Objetivo:**` and `## Fechamento` are not on the card: the summary property and
+  `**O que muda:**` say what they said.
 
 ### Form ticket
 
@@ -59,7 +75,9 @@ moved once, unchanged, under a new `## Pedido`, and is a task card from then on.
 ## Limits
 
 - `**Pronto quando:**` holds 1 to 5 list items.
-- `## Fechamento` holds 1 to 3 list items.
+- `**O que muda:**` holds 1 to 3 list items, from the plan approved moment on.
+- `## Fechamento`, on a form ticket and on a card of the layout before `since`, holds 1 to 3 list items.
+- `**Plano:**` holds at most one page mention per repository of `**Onde:**`.
 - An item that is still a placeholder of a skeleton (`- <what changed for who asked>`) is not an item.
   One left beside a filled item is a finding until it is filled or deleted; in `## Fechamento` a
   placeholder left is judged from the merged status on, with or without a pull request.
@@ -74,11 +92,14 @@ moved once, unchanged, under a new `## Pedido`, and is a task card from then on.
 
 | Moment | What it writes | Status role |
 | --- | --- | --- |
-| Request arrives | properties only: the requester, the type and, when someone else asked or it is a bug, the request tag | not started |
-| Plan approved, or work starts on a track with no plan | `## Entrega` and the plan page (a child page of the card, `Plano técnico: <card title>`), plus the assignee, the type and the current sprint | in progress |
+| Request arrives | `## Resumo` with `**Problema:**`, the request under `## Pedido` in the toggle, and the properties: the requester, the type and, when someone else asked or it is a bug, the request tag | not started |
+| Plan approved, or work starts on a track with no plan | `**O que muda:**` as what will change, `## Entrega` and the plan page (a child page of the card, `Plano técnico: <card title>`), plus the assignee, the type and the current sprint | in progress |
 | Pull request open | the `**PRs:**` line, the pull request property and the summary property | pull request open |
-| Merged or deployed | `## Fechamento` | merged or deployed |
+| Merged or deployed | `**O que muda:**` rewritten as what changed | merged or deployed |
 | Validated by who asked | nothing in the body | done |
+
+The requester is who asked. A card created for a project whose owner asked has no requester: the
+project already says who.
 
 A card whose request another card absorbed gets the archived status and, as the first line of its
 body, `Pedido atendido em <key of the kept card>.`
@@ -96,13 +117,24 @@ only `<p />` or `<empty-block/>`, is a blank line.
 Task card, with a plan (`skeleton task`):
 
 ```markdown
+## Resumo
+
+**Problema:** <what the thing is, what was wrong, who it affected and how it was found, in plain words; only what the request, its comments and the code say>
+
+**O que muda:**
+
+- <1 to 3 items: what changes for who asked; at the closing, what changed and what was done outside the code>
+
+**Telas:** <the screenshots of the QA, each with its step as caption>
+
+<toggle>
+Para o agente
+
 ## Pedido
 
 <the request as it arrived, in the words of who asked; never rewritten>
 
 ## Entrega
-
-**Objetivo:** <one sentence>
 
 **Pronto quando:**
 
@@ -112,26 +144,33 @@ Task card, with a plan (`skeleton task`):
 
 **Onde:** <repository>, <repository>
 
-**Plano:** <mention of the child page>
+**Plano:** <mention of the child page, one per repository>
 
 **PRs:** <repository> #<n> · <repository> #<n>
-
-## Fechamento
-
-- <what changed for who asked>
-- Fora do código: <what was done or is pending outside the code>
+</toggle>
 ```
 
 Task card without a plan (`skeleton task-small`):
 
 ```markdown
+## Resumo
+
+**Problema:** <what the thing is, what was wrong, who it affected and how it was found, in plain words; only what the request, its comments and the code say>
+
+**O que muda:**
+
+- <1 to 3 items: what changes for who asked; at the closing, what changed and what was done outside the code>
+
+**Telas:** <the screenshots of the QA, each with its step as caption>
+
+<toggle>
+Para o agente
+
 ## Pedido
 
 <the request as it arrived, in the words of who asked; never rewritten>
 
 ## Entrega
-
-**Objetivo:** <one sentence>
 
 **Pronto quando:**
 
@@ -142,11 +181,7 @@ Task card without a plan (`skeleton task-small`):
 **Onde:** <repository>, <repository>
 
 **PRs:** <repository> #<n> · <repository> #<n>
-
-## Fechamento
-
-- <what changed for who asked>
-- Fora do código: <what was done or is pending outside the code>
+</toggle>
 ```
 
 Form ticket at closing (`skeleton form-closing`), appended after the form's own sections:
@@ -200,21 +235,44 @@ findings as a list of objects with `rule`, `message` and `fix`.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | the card is clean, is not a card, was created before `since`, or names people none of whom is this machine's person (unless `--body-replaced`) |
+| `0` | the card is clean, is not a card, was created before both `since` and `old_layout_since`, or names people none of whom is this machine's person (unless `--body-replaced`) |
 | `1` | findings |
 | `2` | the command, or the settings file, is wrong |
 | `3` | no usable Notion token (`notion auth login`) |
 | `4` | the page cannot be read (403, 404, Notion unreachable) |
 
-What a task owes grows with its status: not started, archived and a status the map does not name
-owe nothing of the body; in progress owes `## Pedido`, `## Entrega` with `**Objetivo:**` and
-`**Pronto quando:**`, the assignee, the requester and the type; pull request open owes the pull
-request property and the summary, and the `**PRs:**` line (on a form ticket `PR: #<n>`) and the
-property agree from then on (such a line in the words of who asked is theirs, not the card's); merged, deployed and done owe the summary, and `## Fechamento` when the
-card has a pull request. A form ticket never owes `## Pedido` nor `## Entrega`.
+What a task owes grows with its status. Archived and a status the map does not name owe nothing of
+the body. Not started owes `## Resumo` as the first thing on the card, with `**Problema:**`. In
+progress owes `**O que muda:**` with 1 to 3 items, `## Pedido` and `## Entrega` with
+`**Pronto quando:**`, the assignee, the type and the requester (a card of a project owes no
+requester). Pull request open owes the pull request property and the summary, and the `**PRs:**`
+line (on a form ticket `PR: #<n>`) and the property agree from then on (such a line in the words of
+who asked is theirs, not the card's). Merged, deployed and done owe the summary. From not started
+on, `## Pedido` or `## Entrega` outside the toggle `Para o agente` is a finding, and so is each of
+`**Objetivo:**` and `## Fechamento` (outside the words of who asked). A form ticket never owes
+`## Resumo`, `## Pedido` nor `## Entrega`, and keeps `## Fechamento` when it has a pull request.
 
-The first check of a card pins its request zone (the text from `## Pedido` to `## Entrega`, or the
-request toggle of a project) as a digest under the client's cache directory, never as text. A later
+| Rule | What it finds on a task card |
+| --- | --- |
+| `reader-zone` | no `## Resumo`, or one that is not the first thing on the card |
+| `problem` | `**Problema:**` missing from `## Resumo`, or with no text |
+| `what-changes` | `**O que muda:**` missing, with fewer than 1 or more than 3 items, or with a placeholder left |
+| `agent-toggle` | `## Pedido` or `## Entrega` outside the toggle `Para o agente` |
+| `old-layout` | `**Objetivo:**` or `## Fechamento` on the card |
+| `plan` | `**Plano:**` with more page mentions than `**Onde:**` names repositories |
+
+### The layout before `since`
+
+A task card created before `since` (and on or after `old_layout_since`) keeps the zones it was
+written in, `## Pedido`, `## Entrega`, `## Fechamento`, and the check holds it to them, never to the
+layout above: in progress owes `## Pedido`, `## Entrega` with `**Objetivo:**` (one sentence) and
+`**Pronto quando:**`, the assignee, the requester and the type, and not started owes nothing of the
+body; merged, deployed and done owe the summary, and `## Fechamento` with 1 to 3 items when the card
+has a pull request. No command prints its skeleton; a card is moved to the layout above only by a
+rewrite the developer asked for.
+
+The first check of a card pins its request zone (the text from `## Pedido` to `## Entrega`, inside
+the toggle or not, or the request toggle of a project) as a digest under the client's cache directory, never as text. A later
 change is the finding `request-changed`: the zone is restored, not rewritten, unless who asked
 changed it, and then `card_contract.py accept-request <ref>` pins the new text. The digest is taken
 over the words of the request, with only their formatting dropped (bold, italics, colour): the text

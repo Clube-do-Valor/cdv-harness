@@ -236,9 +236,10 @@ class DeliveryProseTest(unittest.TestCase):
 
     def test_rollout_calls_the_closing_moment_and_comments_each_step(self):
         self.assertSentence(
-            "cdv-rollout", r"\bmerged or deployed\b", r"closing moment of `cdv-notion-ticket`", r"`## Fechamento`",
-            r"status of that event",
+            "cdv-rollout", r"\bmerged or deployed\b", r"closing moment of `cdv-notion-ticket`",
+            r"`O que muda:` rewritten as 1 to 3 items of what changed", r"status of that event",
         )
+        self.assertNotIn("Fechamento", (REPO_ROOT / "skills" / "cdv-rollout" / "SKILL.md").read_text(encoding="utf-8"))
         self.assertSentence(
             "cdv-rollout", r"each manual production step", r"one comment on the card", r"what ran, when, by whom, the result",
             r"no line in the body",

@@ -62,6 +62,30 @@ PR: #<n>
 }
 DOOR_1["task-small"] = "\n".join(l for l in DOOR_1["task"].splitlines() if not l.startswith("**Plano:**")) + "\n"
 
+# The task skeletons of the layout before `since`: no command prints them, and their placeholders
+# are still placeholders on a card of that layout.
+OLD_SKELETONS = {kind: entry["text"] for kind, entry in cf.contract()["old_skeletons"].items()}
+
+# Door 5 of the usage review release: the layout a person reads.
+DOOR_5 = """## Resumo
+**Problema:** <what the thing is, what was wrong, who it affected and how it was found, in plain words; only what the request, its comments and the code say>
+**O que muda:**
+- <1 to 3 items: what changes for who asked; at the closing, what changed and what was done outside the code>
+**Telas:** <the screenshots of the QA, each with its step as caption>
+<toggle>
+Para o agente
+## Pedido
+<the request as it arrived, in the words of who asked; never rewritten>
+## Entrega
+**Pronto quando:**
+- <1 to 5 criteria someone can observe>
+**Fora desta entrega:** <what does not enter, and where it goes>
+**Onde:** <repository>, <repository>
+**Plano:** <mention of the child page, one per repository>
+**PRs:** <repository> #<n> · <repository> #<n>
+</toggle>
+"""
+
 REQUEST = "## Pedido\n\nA equipe de cobrança quer baixar as faturas do mês numa planilha.\n\n"
 
 
@@ -105,7 +129,7 @@ class CardCase(unittest.TestCase):
         self.n.TRANSPORT = self.fake
         self.n.SLEEP = lambda seconds: None
         self.cc = cf.load_checker(self.n)
-        self.settings({"me": ME, "card": {"since": cf.SINCE}})
+        self.settings({"me": ME, "card": {"old_layout_since": cf.SINCE}})
 
     def settings(self, value):
         path = self.home / ".config" / "cdv-notion" / "config.json"
@@ -138,22 +162,43 @@ class CardCase(unittest.TestCase):
 class SkeletonTest(CardCase):
     def test_skeleton_prints_each_kind_as_door_1(self):
         reference = REFERENCE.read_text(encoding="utf-8")
-        for kind, block in DOOR_1.items():
+        for kind in ("form-closing", "project"):
             with self.subTest(kind=kind):
                 code, out, err = cf.run_main(self.cc, ["skeleton", kind])
                 self.assertEqual(code, 0, err)
-                self.assertEqual(nonblank(out), nonblank(block))
+                self.assertEqual(nonblank(out), nonblank(DOOR_1[kind]))
                 self.assertIn(out.strip(), reference)
-        code, out, _ = cf.run_main(self.cc, ["skeleton", "task"])
-        self.assertTrue(out.startswith("## Pedido"))
-        self.assertTrue(nonblank(out)[-1].startswith("- Fora do código:"))
-        self.assertNotIn("**Plano:**", cf.run_main(self.cc, ["skeleton", "task-small"])[1])
+        for kind in ("task", "task-small"):  # the layout before `since` is kept for its placeholders only
+            self.assertEqual(nonblank(OLD_SKELETONS[kind]), nonblank(DOOR_1[kind]))
+
+    def test_the_task_skeleton_opens_on_resumo_and_folds_the_request_and_the_delivery(self):
+        reference = REFERENCE.read_text(encoding="utf-8")
+        code, out, err = cf.run_main(self.cc, ["skeleton", "task"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(nonblank(out), nonblank(DOOR_5))
+        self.assertIn(out.strip(), reference)
+        lines = nonblank(out)
+        self.assertEqual(lines[0], "## Resumo")
+        opened, closed = lines.index("<toggle>"), lines.index("</toggle>")
+        self.assertEqual(lines[opened + 1], "Para o agente")
+        self.assertEqual(closed, len(lines) - 1)
+        reader = [line.split(":**")[0] + ":**" for line in lines[:opened] if line.startswith("**")]
+        self.assertEqual(reader, ["**Problema:**", "**O que muda:**", "**Telas:**"])
+        folded = [line.split(":**")[0] + ":**" if line.startswith("**") else line for line in lines[opened + 2:closed]
+                  if line.startswith(("**", "## "))]
+        self.assertEqual(folded, ["## Pedido", "## Entrega", "**Pronto quando:**", "**Fora desta entrega:**", "**Onde:**",
+                                  "**Plano:**", "**PRs:**"])
+        for gone in ("Objetivo", "Fechamento"):
+            self.assertNotIn(gone, out)
+        small = cf.run_main(self.cc, ["skeleton", "task-small"])[1]
+        self.assertEqual(nonblank(small), [line for line in nonblank(DOOR_5) if not line.startswith("**Plano:**")])
+        self.assertIn(small.strip(), reference)
 
     def test_the_checker_runs_by_its_path_with_no_interpreter_in_front(self):
         ran = subprocess.run([str(cf.CHECKER), "skeleton", "task-small"], cwd=str(self.tmp), capture_output=True,
                              text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stderr)
-        self.assertEqual(nonblank(ran.stdout), nonblank(DOOR_1["task-small"]))
+        self.assertEqual(nonblank(ran.stdout), [line for line in nonblank(DOOR_5) if not line.startswith("**Plano:**")])
         listed = subprocess.run(["git", "ls-files", "-s", "skills"], cwd=str(REPO_ROOT), capture_output=True, text=True,
                                 check=True).stdout.splitlines()
         seen = []
@@ -184,6 +229,10 @@ class SkeletonTest(CardCase):
                 entry = skeletons[kind]
                 props = entry["example_properties"]
                 page = self.add(cf.task(number, entry["example"], status=status[entry["moment"]],
+                                        pr=props["pull_request"], summary=props["summary"], created=cf.CREATED_NEW))
+                self.assertClean(page)
+                old = cf.contract()["old_skeletons"][kind]
+                page = self.add(cf.task(number + 10, old["example"], status=status[old["moment"]],
                                         pr=props["pull_request"], summary=props["summary"]))
                 self.assertClean(page)
         with self.subTest(kind="form-closing"):
@@ -217,14 +266,14 @@ class NamesMapTest(CardCase):
             "request": "Descrição do Projeto", "current": "Discovery & Define",
             "checklist": "Checklist de Desenvolvimento"})
         self.assertEqual(names["projects"]["properties"], {"executors": "Executores", "score": "Pontuação Total Projeto"})
-        self.assertEqual(names["since"], "2026-11-25")
+        self.assertEqual((names["since"], names["old_layout_since"]), ("2026-12-04", "2026-11-25"))
 
     def test_card_setting_replaces_a_default_and_bad_settings_exit_2(self):
         review = self.add(cf.task(1, full_task(), status="Code Review", summary=SUMMARY))
         renamed = self.add(cf.task(2, full_task(), status="Em revisão", summary=SUMMARY))
         self.assertIn("pr-property", self.rules(review))
         self.assertEqual(self.rules(renamed), [])
-        self.settings({"me": ME, "card": {"since": cf.SINCE, "status": {"pull_request_open": "Em revisão"}}})
+        self.settings({"me": ME, "card": {"old_layout_since": cf.SINCE, "status": {"pull_request_open": "Em revisão"}}})
         self.assertIn("pr-property", self.rules(renamed))
         self.assertEqual(self.rules(review), [])
         self.settings({"card": {"status": {"reviewing": "Em revisão"}}})
@@ -259,7 +308,7 @@ class ClassifyTest(CardCase):
         # The tracked default is the day the pattern started: both cards above came before it, and a card
         # is judged from its first minute on.
         self.settings({"me": ME})
-        start = json.loads(cf.CONTRACT.read_text())["names"]["since"]
+        start = json.loads(cf.CONTRACT.read_text())["names"]["old_layout_since"]
         day = datetime.date.fromisoformat(start)
         eve = (day - datetime.timedelta(days=1)).isoformat()
         before_start = self.add(cf.task(3, "", created=f"{eve}T23:59:00.000Z"))
@@ -281,7 +330,7 @@ class ClassifyTest(CardCase):
                 self.assertEqual(self.check(ref)[0], 1)
         their_project = self.add(cf.project(5, cf.project_body(request=None), executors=(BRUNO,)))
         self.assertClean(their_project)
-        self.settings({"card": {"since": cf.SINCE}})  # no `me`, and git gives no e-mail
+        self.settings({"card": {"old_layout_since": cf.SINCE}})  # no `me`, and git gives no e-mail
         self.assertEqual(self.check(other)[0], 1)
 
 
@@ -356,7 +405,7 @@ class TaskRulesTest(CardCase):
         self.assertRegex(message, r"Fill it .*or delete it")
 
     def test_a_placeholder_left_in_the_closing_is_a_finding(self):
-        skeleton = cf.run_main(self.cc, ["skeleton", "task"])[1]
+        skeleton = OLD_SKELETONS["task"]
         empty = skeleton[skeleton.index("## Fechamento"):]
         changed, outside = [line for line in nonblank(empty) if line.startswith("- ")]
         delivered, real = REQUEST + entrega() + "\n", "- A tela exporta."
@@ -404,7 +453,7 @@ class TaskRulesTest(CardCase):
                 self.assertEqual(self.rules(self.add(page)), [])
 
     def test_a_skeletons_placeholder_is_not_a_closing_item(self):
-        skeleton = cf.run_main(self.cc, ["skeleton", "task"])[1]
+        skeleton = OLD_SKELETONS["task"]
         empty = skeleton[skeleton.index("## Fechamento"):]
         changed, outside = [line for line in nonblank(empty) if line.startswith("- ")]
         delivered = REQUEST + entrega() + "\n"
@@ -422,7 +471,7 @@ class TaskRulesTest(CardCase):
         self.assertEqual(self.rules(form), ["closing"])
 
     def test_a_second_closing_is_a_finding(self):
-        skeleton = cf.run_main(self.cc, ["skeleton", "task"])[1]
+        skeleton = OLD_SKELETONS["task"]
         empty = skeleton[skeleton.index("## Fechamento"):]
         delivered = REQUEST + entrega() + "\n"
         bodies = {"the skeleton's, then nine items": delivered + empty + "\n" + fechamento(9),
@@ -1125,6 +1174,265 @@ class ReadBackTest(CardCase):
         self.assertClean(page)
         self.set_body(page, self.read_back(written + "<empty-block/>\n" + entrega()))
         self.assertClean(page)
+
+
+PROBLEM = "**Problema:** A tela de faturas não deixa baixar a lista; a equipe de cobrança copiava uma por uma.\n\n"
+ASKED = "A equipe de cobrança quer baixar as faturas do mês numa planilha."
+PLAN_A = '<mention url="https://app.notion.com/p/0000e0010000400080000000000e0001">Plano técnico: faturas (billing-api)</mention>'
+PLAN_B = '<mention url="https://app.notion.com/p/0000e0010000400080000000000e0002">Plano técnico: faturas (billing-web)</mention>'
+
+
+def resumo(changes=2, problem=PROBLEM):
+    """`## Resumo` as a person reads it; `changes` None leaves `**O que muda:**` out (the request moment)."""
+    text = "## Resumo\n\n" + problem
+    if changes is not None:
+        text += "**O que muda:**\n\n" + "".join(f"- Muda a coisa {i} para quem pediu.\n" for i in range(1, changes + 1)) + "\n"
+    return text + "**Telas:**\n\n"
+
+
+def delivery(items=3, where="billing-api", plan=None, prs="billing-api #12"):
+    lines = ["## Entrega", "", "**Pronto quando:**", ""] + [f"- Critério observável {i}." for i in range(1, items + 1)]
+    lines += ["", "**Fora desta entrega:** notas fiscais.", "", f"**Onde:** {where}", ""]
+    lines += [f"**Plano:** {plan}", ""] if plan else []
+    lines += [f"**PRs:** {prs}", ""] if prs else []
+    return "\n".join(lines)
+
+
+def folded(inside):
+    return "<toggle>\nPara o agente\n\n" + inside.strip("\n") + "\n</toggle>\n"
+
+
+def request(asked=ASKED):
+    return f"## Pedido\n\n{asked}\n\n"
+
+
+def reader_card(changes=2, asked=ASKED, **entrega_args):
+    """A card of the layout a person reads, whole: clean from the plan moment to done."""
+    return resumo(changes) + folded(request(asked) + delivery(**entrega_args))
+
+
+class ReaderLayoutTest(CardCase):
+    """The layout of a card created on or after `since` (criteria 24 to 28)."""
+
+    def new(self, number, body, **properties):
+        return self.add(cf.task(number, body, created=cf.CREATED_NEW, **properties))
+
+    def test_a_card_of_the_new_layout_is_clean_at_each_moment(self):
+        asked_only = resumo(changes=None) + folded(request())
+        moments = {
+            "request arrives": dict(body=asked_only, status="Not started", assignee=(), type_=None),
+            "request arrives, from the skeleton's toggle": dict(
+                body=resumo(changes=None) + folded(request() + "## Entrega\n\n**Pronto quando:**\n\n- <1 to 5 criteria someone can observe>\n"),
+                status="Not started"),
+            "plan approved": dict(body=reader_card(prs=None), status="In progress"),
+            "pull request open": dict(body=reader_card(), status="Code Review", pr=PR_URL, summary=SUMMARY),
+            "merged or deployed": dict(body=reader_card(), status="Rollout", pr=PR_URL, summary=SUMMARY),
+            "validated": dict(body=reader_card(changes=3), status="Done", pr=PR_URL, summary=SUMMARY),
+            "done with no code": dict(body=reader_card(changes=1, prs=None), status="Done", summary=SUMMARY),
+        }
+        for number, (moment, card) in enumerate(moments.items(), start=1):
+            with self.subTest(moment=moment):
+                self.assertEqual(self.rules(self.new(number, card.pop("body"), **card)), [])
+
+    def test_the_request_moment_owes_resumo_first_with_problema(self):
+        empty = self.new(1, "", status="Not started")
+        self.assertEqual(self.rules(empty), ["reader-zone", "problem"])
+        bare = self.new(2, resumo(changes=None, problem="**Problema:**\n\n") + folded(request()), status="Not started")
+        self.assertEqual(self.rules(bare), ["problem"])
+        self.assertIn("`**Problema:**` is missing", self.check(bare)[1])
+        placeholder = "**Problema:** <what the thing is, what was wrong>\n\n"
+        unfilled = self.new(3, resumo(changes=None, problem=placeholder) + folded(request()), status="Not started")
+        self.assertEqual(self.rules(unfilled), ["problem"])
+        gone = self.new(4, resumo(problem=""), status="In progress")
+        self.assertIn("problem", self.rules(gone))
+        for number, status in enumerate(("Archived", "On Hold/Blocked"), start=10):  # a status that owes nothing
+            with self.subTest(status=status):
+                self.assertClean(self.new(number, "Pedido atendido em outro card.\n", status=status))
+
+    def test_resumo_is_the_first_thing_on_the_card(self):
+        below = self.new(1, "Uma nota solta.\n\n" + reader_card(prs=None))
+        self.assertEqual(self.rules(below), ["reader-zone"])
+        self.assertIn("`## Resumo` is not the first thing on the card", self.check(below)[1])
+        after = self.new(2, folded(request() + delivery(prs=None)) + "\n" + resumo())
+        self.assertEqual(self.rules(after), ["reader-zone"])
+        theirs = "## Resumo\n\nO resumo de quem pediu.\n\n"  # a heading of who asked is not the card's
+        asked = self.new(3, resumo() + folded("## Pedido\n\n" + theirs + delivery(prs=None)))
+        self.assertEqual(self.rules(asked), [])
+        only_theirs = self.new(4, folded("## Pedido\n\n" + theirs + delivery(prs=None)))
+        self.assertEqual(self.rules(only_theirs), ["reader-zone", "problem", "what-changes"])
+        self.assertIn("the card has no `## Resumo` zone", self.check(only_theirs)[1])
+
+    def test_what_changes_holds_1_to_3_items_from_the_plan_moment(self):
+        for number, (items, expected) in enumerate(((0, ["what-changes"]), (1, []), (3, []), (4, ["what-changes"])), start=1):
+            with self.subTest(items=items):
+                page = self.new(number, reader_card(changes=items, prs=None))
+                self.assertEqual(self.rules(page), expected)
+                if expected:
+                    self.assertIn(f"`**O que muda:**` has {items} list items, not 1 to 3", self.check(page)[1])
+        missing = self.new(10, reader_card(changes=None, prs=None))
+        self.assertEqual(self.rules(missing), ["what-changes"])
+        self.assertIn("`**O que muda:**` is missing", self.check(missing)[1])
+        waiting = self.new(11, reader_card(changes=None, prs=None), status="Not started")  # owed from the plan moment
+        self.assertEqual(self.rules(waiting), [])
+        placeholder = [line for line in nonblank(DOOR_5) if line.startswith("- <1 to 3 items")][0]
+        left = self.new(12, reader_card(prs=None).replace("- Muda a coisa 1 para quem pediu.", placeholder))
+        self.assertEqual(self.rules(left), ["what-changes"])
+        self.assertIn("placeholder", self.check(left)[1])
+
+    def test_pedido_and_entrega_live_inside_the_toggle(self):
+        cases = {
+            "the request outside": (resumo() + request() + folded(delivery(prs=None)), "`## Pedido` is outside"),
+            "the delivery outside": (resumo() + folded(request()) + "\n" + delivery(prs=None), "`## Entrega` is outside"),
+            "no toggle": (resumo() + request() + delivery(prs=None), "`## Pedido` and `## Entrega` are outside"),
+            "another toggle": (resumo() + folded(request() + delivery(prs=None)).replace("Para o agente", "Detalhes"),
+                               "`## Pedido` and `## Entrega` are outside"),
+        }
+        for number, (name, (body, said)) in enumerate(cases.items(), start=1):
+            with self.subTest(case=name):
+                page = self.new(number, body)
+                self.assertEqual(self.rules(page), ["agent-toggle"])
+                self.assertIn(said + " the toggle `Para o agente`", self.check(page)[1])
+        for number, (zone, rule) in enumerate((("Pedido", "request-zone"), ("Entrega", "delivery-zone")), start=10):
+            with self.subTest(missing=zone):
+                body = resumo() + folded(request() if zone == "Entrega" else delivery(prs=None))
+                self.assertIn(rule, self.rules(self.new(number, body)))
+        above = self.new(20, resumo() + folded(delivery(prs=None) + "\n" + request()))
+        self.assertEqual(self.rules(above), ["delivery-zone"])
+        for number, (items, expected) in enumerate(((0, ["done-when"]), (5, []), (6, ["done-when"])), start=30):
+            with self.subTest(done_when=items):
+                self.assertEqual(self.rules(self.new(number, reader_card(items=items, prs=None))), expected)
+
+    def test_what_a_toggle_holds_reads_the_same_when_a_read_indents_it(self):
+        indented = "\n".join("\t" + line if line.strip() else line for line in (request() + delivery(prs=None)).splitlines())
+        page = self.new(1, resumo() + "<toggle>\nPara o agente\n\n" + indented + "\n</toggle>\n")
+        self.assertEqual(self.rules(page), [])
+        self.set_body(page, resumo() + "<toggle>\n\tPara o agente\n\n" + indented.replace("\t- Critério observável 1.\n", "") + "\n</toggle>\n")
+        self.assertEqual(self.rules(page), [])
+        self.set_body(page, resumo() + "<toggle>\nPara o agente\n\n" + re.sub(r"\t- [^\n]+\n", "", indented) + "\n</toggle>\n")
+        self.assertEqual(self.rules(page), ["done-when"])
+
+    def test_objetivo_and_fechamento_left_the_card(self):
+        closing = self.new(1, reader_card(prs=None) + "\n## Fechamento\n\n- Mudou a coisa.\n")
+        self.assertEqual(self.rules(closing), ["old-layout"])
+        self.assertIn("`## Fechamento`", self.check(closing)[1])
+        objective = self.new(2, reader_card(prs=None).replace("**Pronto quando:**", "**Objetivo:** Exportar as faturas.\n\n**Pronto quando:**"))
+        self.assertEqual(self.rules(objective), ["old-layout"])
+        self.assertIn("`**Objetivo:**`", self.check(objective)[1])
+        early = self.new(3, resumo(changes=None) + folded(request()) + "\n## Fechamento\n\n- Nada.\n", status="Not started")
+        self.assertEqual(self.rules(early), ["old-layout"])
+        theirs = "Objetivo: reduzir o trabalho manual.\n\n## Fechamento\n\n- O do mês passado.\n\n"  # the words of who asked
+        asked = self.new(4, resumo() + folded(request(ASKED + "\n\n" + theirs.strip()) + delivery(prs=None)))
+        self.assertEqual(self.rules(asked), [])
+        merged = self.new(5, reader_card(), status="Rollout", pr=PR_URL, summary=SUMMARY)  # no closing zone is owed
+        self.assertEqual(self.rules(merged), [])
+
+    def test_the_request_inside_the_toggle_is_pinned_as_it_is_outside_it(self):
+        page = self.new(1, reader_card(asked="O time de Zanzibar quer   a planilha\nde faturas.", prs=None))
+        self.assertClean(page)
+        pins = sorted((self.home / ".cache" / "cdv-notion" / "card-pins").glob("*.json"))
+        self.assertEqual(len(pins), 1)
+        expected = hashlib.sha256("O time de Zanzibar quer a planilha de faturas.".encode()).hexdigest()
+        self.assertEqual(json.loads(pins[0].read_text())["digest"], expected)
+        self.set_body(page, reader_card(asked="O time de Zanzibar quer a planilha de faturas.", changes=3, items=1, prs=None))
+        self.assertClean(page)  # the card's own zones changed, the request did not
+        self.set_body(page, reader_card(asked="O time de Zanzibar quer a tabela de faturas.", prs=None))
+        code, out, _ = self.check(page)
+        self.assertEqual(code, 1)
+        self.assertTrue(out.startswith("request-changed: "), out)
+        self.assertEqual(cf.run_main(self.cc, ["accept-request", page])[0], 0)
+        self.assertClean(page)
+
+    def test_a_request_with_no_delivery_yet_ends_where_the_toggle_closes(self):
+        body = resumo(changes=None) + folded(request("Zanzibar pede uma tela.")) + "\nUma nota depois do toggle.\n"
+        page = self.new(1, body, status="Not started")
+        self.assertClean(page)
+        self.set_body(page, body.replace("Uma nota depois", "Outra nota depois"))
+        self.assertClean(page)
+        self.set_body(page, body.replace("uma tela", "duas telas"))
+        self.assertEqual(self.rules(page), ["request-changed"])
+        self.assertEqual(self.cc.card_request("task", body, self.cc.names({})).strip(), "Zanzibar pede uma tela.")
+
+    def test_a_fetch_output_pins_the_request_inside_the_toggle_only_when_it_reaches_its_end(self):
+        def output(page, body):
+            return f"id: {page}\nparent: data source Tasks ({cf.DS_TASKS})\nbody:\n{body}"
+
+        whole = resumo(changes=None) + folded(request("Zanzibar pede uma tela."))
+        cut = self.new(1, whole, status="Not started")
+        self.assertFalse(self.cc.pin_from_fetch_output(output(cut, whole[: whole.index("</toggle>")])))  # may be cut
+        self.assertIsNone(self.cc.read_pin(cut))
+        self.assertTrue(self.cc.pin_from_fetch_output(output(cut, whole)))
+        self.assertEqual(self.cc.read_pin(cut), hashlib.sha256("Zanzibar pede uma tela.".encode()).hexdigest())
+        planned = self.new(2, reader_card(asked="Zanzibar pede uma tela.", prs=None))
+        self.assertTrue(self.cc.pin_from_fetch_output(output(planned, reader_card(asked="Zanzibar pede uma tela.", prs=None))))
+        self.assertEqual(self.cc.read_pin(planned), self.cc.read_pin(cut))
+
+    def test_plano_takes_one_page_per_repository(self):
+        two = "billing-api, billing-web"
+        cases = {
+            "two repositories, two plans": (two, f"{PLAN_A} · {PLAN_B}", []),
+            "two repositories, the first plan": (two, PLAN_A, []),
+            "one repository, one plan": ("billing-api", PLAN_A, []),
+            "one repository, two plans": ("billing-api", f"{PLAN_A} · {PLAN_B}", ["plan"]),
+            "two repositories, three plans": (two, f"{PLAN_A} · {PLAN_B} · {PLAN_A}", ["plan"]),
+            "plans as links": ("billing-api", "[um](https://example.com/a) · [dois](https://example.com/b)", ["plan"]),
+        }
+        for number, (name, (where, plan, expected)) in enumerate(cases.items(), start=1):
+            with self.subTest(case=name):
+                page = self.new(number, reader_card(where=where, plan=plan, prs=None))
+                self.assertEqual(self.rules(page), expected)
+        code, out, _ = self.check(self.new(20, reader_card(where="billing-api", plan=f"{PLAN_A} · {PLAN_B}", prs=None)))
+        self.assertIn("mentions 2 pages and `**Onde:**` names 1 repository", out)
+
+    def test_a_card_of_a_project_owes_no_requester(self):
+        project = uid(0x8001)
+        owner_asked = self.new(1, reader_card(prs=None), requester=(), project=project)
+        self.assertEqual(self.rules(owner_asked), [])
+        waiting = self.new(2, resumo(changes=None) + folded(request()), status="Not started", requester=(), project=project)
+        self.assertEqual(self.rules(waiting), [])
+        another = self.new(3, reader_card(prs=None), requester=())
+        self.assertEqual(self.rules(another), ["people"])
+        self.assertIn("'Requester' is empty", self.check(another)[1])
+        nobody = self.new(4, reader_card(prs=None), requester=(), assignee=(), project=project)
+        self.assertEqual(self.rules(nobody), ["people"])  # the assignee is still owed
+        self.assertIn("'Assignee' is empty", self.check(nobody)[1])
+        old = self.add(cf.task(5, full_task(prs=None, closing=0), requester=(), project=project))
+        self.assertEqual(self.rules(old), ["people"])  # the layout before `since` keeps its rule
+
+    def test_the_day_a_card_was_created_picks_its_layout(self):
+        since = cf.contract()["names"]["since"]
+        eve = (datetime.date.fromisoformat(since) - datetime.timedelta(days=1)).isoformat()
+        day_before, on_the_day = f"{eve}T23:59:59.000Z", f"{since}T00:00:00.000Z"
+        old_body, new_body = full_task(prs=None, closing=0), reader_card(prs=None)
+        cases = {
+            "old layout, the day before": (old_body, day_before, []),
+            "new layout, the day before": (new_body, day_before, ["objective"]),
+            "old layout, on the day": (old_body, on_the_day, ["reader-zone", "problem", "agent-toggle", "old-layout", "what-changes"]),
+            "new layout, on the day": (new_body, on_the_day, []),
+        }
+        for number, (name, (body, created, expected)) in enumerate(cases.items(), start=1):
+            with self.subTest(case=name):
+                self.assertEqual(self.rules(self.add(cf.task(number, body, created=created))), expected)
+        merged = dict(status="Rollout", pr=PR_URL, summary=SUMMARY)
+        closed_old = self.add(cf.task(10, full_task(), created=day_before, **merged))
+        self.assertEqual(self.rules(closed_old), [])
+        no_closing = self.add(cf.task(11, full_task(closing=0), created=day_before, **merged))
+        self.assertEqual(self.rules(no_closing), ["closing"])  # the old layout still owes its closing
+        self.assertEqual(self.rules(self.add(cf.task(12, reader_card(), created=on_the_day, **merged))), [])
+
+    def test_a_machine_moves_since_and_a_card_before_both_days_is_not_judged(self):
+        self.settings({"me": ME, "card": {"since": "2026-11-10", "old_layout_since": cf.SINCE}})
+        new = self.add(cf.task(1, reader_card(prs=None)))  # created on 20 Nov, after the machine's `since`
+        self.assertEqual(self.rules(new), [])
+        self.assertIn("reader-zone", self.rules(self.add(cf.task(2, full_task(prs=None, closing=0)))))
+        ancient = self.add(cf.task(3, "", created="2026-10-31T23:59:00.000Z"))
+        self.assertClean(ancient)
+        self.assertEqual(self.rules(ancient, "--body-replaced"), ["request-zone", "delivery-zone", "objective", "done-when"])
+        self.settings({"me": ME, "card": {"since": "2026-10-01", "old_layout_since": cf.SINCE}})  # no window for the old layout
+        self.assertIn("reader-zone", self.rules(ancient))
+        self.settings({"card": {"old_layout_since": "25/11/2026"}})
+        code, out, err = self.check(new)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("card.old_layout_since", err)
 
 
 if __name__ == "__main__":
