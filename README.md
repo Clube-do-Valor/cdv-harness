@@ -10,7 +10,7 @@ It carries process only. Every fact of a repository — its commands, paths, PR 
 skills/cdv-*/            the house skills (SKILL.md + references/ + scripts/)
 rules/core/*.md          house path rules; `{app_dir}` in `paths:` is rewritten by sync
 references/*.md          shared references the skills and the house block point to
-hooks/                   hook scripts: PreToolUse (require-model, prod-ssh, suite-lock); PostToolUse and PostToolUseFailure (card-check); SessionStart (checkout-fresh, installed per user only)
+hooks/                   hook scripts: PreToolUse (require-model, prod-ssh, suite-lock); PostToolUse and PostToolUseFailure (card-check); PostToolUse (context-line: past `context_line` input tokens, 300000 by default, a session of a kickoff run is told to hand off); SessionStart (checkout-fresh, installed per user only)
 instructions/house.md    the house block written into the repository's instructions file
 settings/deny-core.json  permission deny rules merged into .claude/settings.json
 settings/hooks-core.json hook entries merged into .claude/settings.json, one key per event: PreToolUse, PostToolUse, PostToolUseFailure, SessionStart (the `checkout-fresh` entry is wired by `sync --user` only, into `<config dir>/settings.json`)

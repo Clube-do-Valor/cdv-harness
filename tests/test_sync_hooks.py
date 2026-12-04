@@ -261,7 +261,9 @@ class SyncHooksTest(HarnessTestCase):
     def test_core_hooks_file_wires_card_check_under_both_events(self):
         doc = real_hooks_core()
         entry = {"type": "command", "command": CARD_CHECK, "timeout": 30}
-        self.assertEqual(doc["PostToolUse"], [{"matcher": POST_MATCHER, "hooks": [entry]}])
+        context_line = {"type": "command", "command": f"{PROJECT_DIR_PREFIX}context-line", "timeout": 10}
+        self.assertEqual(doc["PostToolUse"], [{"matcher": POST_MATCHER, "hooks": [entry]},
+                                              {"matcher": "*", "hooks": [context_line]}])
         self.assertEqual(doc["PostToolUseFailure"], [{"matcher": "Bash", "hooks": [entry]}])
         self.assertEqual(sorted(doc), sorted(["PreToolUse", *BY_EVENT, "SessionStart"]))
         listed = subprocess.run(["git", "ls-files", "-s", "hooks/card-check"], cwd=REPO_ROOT, capture_output=True,
@@ -283,6 +285,10 @@ class SyncHooksTest(HarnessTestCase):
         self.assertEqual(hooks["PostToolUseFailure"], doc["PostToolUseFailure"])
         self.assertNotIn("SessionStart", hooks)
         self.assertTrue(is_executable(repo / ".claude/harness/hooks/card-check"))
+        # `context-line` (door 4) is a repository's hook: vendored and wired after every tool call.
+        self.assertTrue(is_executable(repo / ".claude/harness/hooks/context-line"))
+        self.assertEqual([e["matcher"] for e in hooks["PostToolUse"]
+                          if any(h["command"] == f"{PROJECT_DIR_PREFIX}context-line" for h in e["hooks"])], ["*"])
         self.commit_all(repo)
         self.assertIn("already at v0.2.0", self.sync(repo, core, "v0.2.0").stdout)
         self.sync(repo, core, "v0.2.1")

@@ -344,6 +344,10 @@ variables:
     type: string
     required: false
     description: Name of the host tool the kickoff starts a new thread with, in a fresh worktree of another repository, when the request belongs to that repository, set per machine in the machine settings file (or the local profile file); default `none` - the kickoff prints the handoff file and the line to paste in a thread of that repository, and stops the run there.
+  context_line:
+    type: string
+    required: false
+    description: Input tokens of one request (input, cache read and cache write) at which the `context-line` hook tells a session of a kickoff run to hand off - a child commits, writes its handoff file and stops, an orchestrator restarts with a fresh context; the message is given again only after another 50000 tokens; default `300000`.
 
   # Production reads (cdv-prod, .claude/harness/bin/prod-read and the prod-ssh hook)
   prod_ssh_target:

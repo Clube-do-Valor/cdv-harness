@@ -230,6 +230,10 @@ For each stage:
 2. For a child: `role_target.py <role> --run <run profile>` gives the provider, the model and the
    effort; `brief.py render <role>` gives the brief, to which you add the stage's task in a few
    lines. Exit `2` names the profile key to declare: stop and ask for it, never guess a model.
+   The child's first message holds that brief itself, or at least the path of the run's
+   `standing-orders.md` and the child's `Role:` line: the `context-line` hook knows a session of a
+   run by the standing orders its first prompt names, and tells it to hand off at
+   `profile.context_line` (300000 input tokens by default).
 3. Start the child with `profile.delegate_tool`, naming the provider, the model and the effort of
    the target. Start every `profile.delegate_tool` child from the run's worktree, the path its brief names on the `Worktree:` line: with no isolation of its own (or with the worktree's project, where the host asks for one), never in the main checkout and never in another repository's checkout. Where `profile.delegate_tool` is `none`, run each child stage as a native subagent on the model of the role (the `model` of `role_target.py`), never on an inherited model.
 4. When the stage's result is back and its gate is green, `run_status.py done <stage> --child <id>`.

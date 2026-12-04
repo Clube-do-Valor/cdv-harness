@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""PostToolUse hook: a session of a kickoff run is told to hand off when its context passes the line.
+
+After every tool call it reads the session's transcript (the `transcript_path` of the hook input, one
+JSON object per line). It acts only in a session of a run: one whose first prompt names a run's
+`standing-orders.md`, which the brief of every child and every message that restarts or moves an
+orchestrator do. Any other session - the developer's own threads - is left alone, whatever its size.
+
+The size is the input of the last request the transcript records: `input_tokens` plus
+`cache_read_input_tokens` plus `cache_creation_input_tokens` of its `usage`. At or above
+`profile.context_line` (default 300000) the hook exits 2 with one message on stderr, which the host
+shows the model beside the tool result: commit, write the handoff file and stop (a child), or write
+the handoff file and restart with a fresh context (an orchestrator: a first prompt that says
+``Role: `orchestrator` `` or, with no role line, names a `handoffs/orchestrator-NN.md` file).
+
+Given once in a session, the message is given again only after another 50,000 tokens. What was said
+is kept in `<cache>/cdv-harness/context-line/<session>.json` (`$XDG_CACHE_HOME`, else `~/.cache`); a
+session whose size falls back under the line starts over.
+
+It fails open: a transcript that is missing, unreadable or not what it expects, a hook input that is
+not JSON, or any other error exits 0 with nothing printed. Standard library only.
+"""
+
+import json
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+from pathlib import Path  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import harness_hook as h  # noqa: E402
+except Exception:  # installed without its helper: a broken hook must never stop a session
+    sys.exit(0)
+
+SILENT, SAY = 0, 2
+DEFAULT_LINE = 300000
+REPEAT_AFTER = 50000
+ORDERS = re.compile(r"standing-orders\.md")
+ROLE = re.compile(r"(?m)^Role: `([a-z_]+)`")
+ORCHESTRATOR_HANDOFF = re.compile(r"handoffs/orchestrator-\d+\.md")
+USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+HEAD_LINES = 2000        # where the first prompt is looked for
+TAIL_BYTES = 1 << 18     # the end of the transcript read first for the last request
+MAX_TAIL_BYTES = 1 << 26
+
+
+def entry_of(line):
+    """The transcript entry a line holds, or None for a line that is not a JSON object."""
+    try:
+        data = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def own(entry):
+    """True for an entry of the session itself, not of a subagent it started."""
+    return not entry.get("isSidechain")
+
+
+def prompt_text(entry):
+    """The text of a prompt entry, "" for any other entry (a tool result, a note of the host)."""
+    if entry.get("type") != "user" or entry.get("isMeta") or not own(entry):
+        return ""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block["text"] for block in content
+                         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str))
+    return ""
+
+
+def first_prompt(path):
+    """The text of the session's first prompt, "" when the transcript's head holds none."""
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for number, line in enumerate(handle):
+            if number >= HEAD_LINES:
+                break
+            entry = entry_of(line)
+            text = prompt_text(entry) if entry else ""
+            if text.strip():
+                return text
+    return ""
+
+
+def request_input(entry):
+    """The input tokens of the request an assistant entry records, or None when it records none."""
+    if entry.get("type") != "assistant" or not own(entry):
+        return None
+    message = entry.get("message")
+    usage = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(usage, dict):
+        return None
+    counts = [usage.get(key) or 0 for key in USAGE_KEYS]
+    if any(isinstance(count, bool) or not isinstance(count, int) or count < 0 for count in counts):
+        return None
+    return sum(counts) or None  # an entry the host wrote itself (an error text) records zeros
+
+
+def last_input(path):
+    """The input tokens of the last request in the transcript, or None when it records none. The end
+    of the file is read first, and more of it only while no request shows up; the line a read cuts
+    in the middle is not JSON, so it is passed over like any other such line."""
+    size = os.path.getsize(path)
+    span = TAIL_BYTES
+    while True:
+        start = max(0, size - span)
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            lines = handle.read(size - start).split(b"\n")
+        for raw in reversed(lines):
+            entry = entry_of(raw.decode("utf-8", errors="replace")) if raw.strip() else None
+            found = request_input(entry) if entry else None
+            if found is not None:
+                return found
+        if not start or span >= MAX_TAIL_BYTES:
+            return None
+        span *= 8
+
+
+def context_line(profile):
+    """`profile.context_line` as a number of tokens; the default when unset or not a positive integer."""
+    value = h.setting(profile or {}, "context_line").replace("_", "")
+    return int(value) if value.isdigit() and int(value) > 0 else DEFAULT_LINE
+
+
+def is_orchestrator(prompt):
+    role = ROLE.search(prompt)
+    if role:
+        return role.group(1) == "orchestrator"
+    return bool(ORCHESTRATOR_HANDOFF.search(prompt))
+
+
+def state_path(session):
+    base = os.environ.get("XDG_CACHE_HOME", "")
+    root = Path(base) if base and os.path.isabs(base) else Path.home() / ".cache"
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", session or "no-session")[:160]
+    return root / "cdv-harness" / "context-line" / f"{safe}.json"
+
+
+def told_at(path):
+    """The size the session had when the message was last given, or None."""
+    try:
+        value = json.loads(path.read_text(encoding="utf-8")).get("told")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def remember(path, tokens):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        scratch = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        scratch.write_text(json.dumps({"told": tokens}), encoding="utf-8")
+        os.replace(scratch, path)
+    except OSError:
+        pass
+
+
+def forget(path):
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def message(tokens, line, orchestrator, profile):
+    head = (f"context-line: this session's last request carried {tokens:,} input tokens, at or past the run's "
+            f"context line of {line:,} (`profile.context_line`). ")
+    if not orchestrator:
+        return head + ("Hand off now (standing order 1): commit what is done, write your handoff file "
+                       "`handoffs/<role>-NN.md` in the work folder (HEAD, clean tree or not, each test command with "
+                       "its result, what is next, what was not done), and stop. Start nothing new in this session.")
+    tool = h.setting(profile or {}, "restart_tool")
+    if tool:
+        how = (f"restart this thread with a fresh context through `profile.restart_tool` (`{tool}`), with one message "
+               "naming the standing orders, the run profile and the new handoff file, and end the turn")
+    else:
+        how = ("since `profile.restart_tool` is `none` and there is no restart from here, say in the status line that "
+               "this session is past the context line and go on with the next stage in it")
+    return head + ("Hand off now (standing order 2): write `handoffs/orchestrator-NN.md` in the work folder (HEAD, clean "
+                   f"tree or not, the tests run with their result, what is next, what was not done), then {how}.")
+
+
+def main():
+    event = h.read_event()
+    if not event:
+        return SILENT, ""
+    # A subagent's call carries its own transcript when the host gives one; with none, the transcript
+    # named is its parent's, whose size says nothing about the subagent.
+    agent = str(event.get("agent_id") or "")
+    transcript = event.get("agent_transcript_path") if agent else event.get("transcript_path")
+    if not isinstance(transcript, str) or not transcript.strip():
+        return SILENT, ""
+    path = os.path.expanduser(transcript)
+    prompt = first_prompt(path)
+    if not ORDERS.search(prompt):
+        return SILENT, ""
+    tokens = last_input(path)
+    if tokens is None:
+        return SILENT, ""
+    profile = h.load_profile()
+    line = context_line(profile)
+    state = state_path("-".join(part for part in (str(event.get("session_id") or ""), agent) if part))
+    told = told_at(state)
+    if tokens < line:
+        if told is not None:
+            forget(state)
+        return SILENT, ""
+    if told is not None and tokens < told + REPEAT_AFTER:
+        return SILENT, ""
+    remember(state, tokens)
+    return SAY, message(tokens, line, is_orchestrator(prompt), profile)
+
+
+def run():
+    try:
+        code, text = main()
+    except Exception:  # a broken hook must never stop a session
+        return SILENT
+    if code == SAY and text:
+        print(text, file=sys.stderr)
+        return SAY
+    return SILENT
+
+
+if __name__ == "__main__":
+    sys.exit(run())

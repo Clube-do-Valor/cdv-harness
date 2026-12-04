@@ -158,11 +158,13 @@ def core_hook_files():
 
 
 def user_entries():
-    """The core's card-check and checkout-fresh entries as the user level writes them (door 3)."""
+    """The core's card-check and checkout-fresh entries as the user level writes them (door 3). The
+    `context-line` entry is a repository's (door 4): no config dir gets it."""
     doc = json.loads((REPO_ROOT / "settings" / "hooks-core.json").read_text())
     out = {}
     for event in ("PostToolUse", "PostToolUseFailure", "SessionStart"):
-        entries = json.loads(json.dumps(doc[event]))
+        entries = [entry for entry in json.loads(json.dumps(doc[event]))
+                   if not any(hook["command"].endswith("/context-line") for hook in entry["hooks"])]
         for entry in entries:
             for hook in entry["hooks"]:
                 hook["command"] = USER_PREFIX + hook["command"].rsplit("/", 1)[1]
