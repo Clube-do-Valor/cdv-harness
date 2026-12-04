@@ -1,10 +1,14 @@
 # Profile schema for a repository that consumes cdv-harness.
 #
 # A consumer declares its facts in `.claude/harness/profile.yaml` (committed) and the facts of
-# one machine in `.claude/harness/profile.local.yaml` (ignored by git). The local file overrides
-# the committed one key by key. Both files use a flat YAML subset: `key: scalar` or a list of
-# scalars written as `- item` lines under `key:`. Nested mappings, anchors and flow style are
-# rejected by `harness sync`.
+# one checkout in `.claude/harness/profile.local.yaml` (ignored by git). The facts of the machine,
+# shared by every checkout and worktree of every repository (the host calls, the model ids, the
+# config dirs), live in the machine settings file `~/.config/cdv-harness/machine.yaml`
+# (`$XDG_CONFIG_HOME/cdv-harness/machine.yaml` when that is set), never in a repository. Every
+# reader merges them key by key: `profile.yaml` < `machine.yaml` < `profile.local.yaml`. The three
+# files use a flat YAML subset: `key: scalar` or a list of scalars written as `- item` lines under
+# `key:`. Nested mappings, anchors and flow style are rejected by `harness sync`; a machine file
+# that is not flat YAML is left out with one line naming the file and the line.
 #
 # A key family (`families:` below) declares every key that starts with its prefix: `account_work`
 # and `account_personal` are both members of `account_`. Skills cite a family as
@@ -323,19 +327,23 @@ variables:
   delegate_tool:
     type: string
     required: false
-    description: Name of the host tool that starts a child on another account or model (for example a tool of an MCP server), set per machine in the local profile file; default `none` - each child runs as a native subagent on the role's model.
+    description: Name of the host tool that starts a child on another account or model (for example a tool of an MCP server), set per machine in the machine settings file (or the local profile file); default `none` - each child runs as a native subagent on the role's model.
   restart_tool:
     type: string
     required: false
-    description: Name of the host tool the orchestrator of a kickoff run restarts its own thread with, with a fresh context, at each stage boundary, set per machine in the local profile file; default `none` - the orchestrator goes on with the next stage in the same session and says so in its status line.
+    description: Name of the host tool the orchestrator of a kickoff run restarts its own thread with, with a fresh context, at each stage boundary, set per machine in the machine settings file (or the local profile file); default `none` - the orchestrator goes on with the next stage in the same session and says so in its status line.
   worktree_tool:
     type: string
     required: false
-    description: Name of the host tool that moves a kickoff run into a new thread working in the run's fresh worktree, set per machine in the local profile file; default `none` - the worktree is cut from the current thread and the run stays there.
+    description: Name of the host tool that moves a kickoff run into a new thread working in the run's fresh worktree, set per machine in the machine settings file (or the local profile file); default `none` - the worktree is cut from the current thread and the run stays there.
   wait_tool:
     type: string
     required: false
-    description: Name of the host tool a session waits on a long-running process with (one per process, re-armed when it expires), set per machine in the local profile file; default `none` - the process runs in the background and the session reads its output when woken.
+    description: Name of the host tool a session waits on a long-running process with (one per process, re-armed when it expires), set per machine in the machine settings file (or the local profile file); default `none` - the process runs in the background and the session reads its output when woken.
+  launch_tool:
+    type: string
+    required: false
+    description: Name of the host tool the kickoff starts a new thread with, in a fresh worktree of another repository, when the request belongs to that repository, set per machine in the machine settings file (or the local profile file); default `none` - the kickoff prints the handoff file and the line to paste in a thread of that repository, and stops the run there.
 
   # Production reads (cdv-prod, .claude/harness/bin/prod-read and the prod-ssh hook)
   prod_ssh_target:
@@ -407,6 +415,10 @@ variables:
     type: string
     required: false
     description: Local URL of the running app on this machine; belongs in profile.local.yaml.
+  config_dirs:
+    type: list
+    required: false
+    description: The Claude config dirs of this machine (for example `~/.claude`), where `harness sync --user` installs the user hooks; `harness doctor` names each one that lacks a user hook of the core; belongs in the machine settings file.
 
 families:
   account_:

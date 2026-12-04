@@ -246,10 +246,13 @@ def parse_profile_text(text, label):
 
 
 def load_profile(repo):
+    """The repository profile, the machine file over it and the checkout's local profile over both
+    (`profile.yaml` < `machine.yaml` < `profile.local.yaml`, door 1)."""
     base = Path(repo) / ".claude" / "harness" / "profile.yaml"
     if not base.is_file():
         raise HarnessError(f"profile not found: {base}", 2)
     profile = parse_profile_text(base.read_text(encoding="utf-8"), str(base))
+    profile.update(kickoff_common().machine_profile())
     local = base.with_name("profile.local.yaml")
     if local.is_file():
         profile.update(parse_profile_text(local.read_text(encoding="utf-8"), str(local)))
@@ -531,6 +534,16 @@ def user_only_skills(tree):
     return {name for name, entry in listed.items() if entry.get("vendor") is False}
 
 
+MACHINE_FILE_NAME = "machine.yaml"
+
+
+def refuse_machine_file(path):
+    """The machine settings file holds one machine's host calls and private paths: it never enters a
+    repository or a config dir through a sync (door 1), whatever folder of the core holds it."""
+    if path.rsplit("/", 1)[-1] == MACHINE_FILE_NAME:
+        raise HarnessError(f"{path}: a file named {MACHINE_FILE_NAME} is never vendored; nothing was changed", 2)
+
+
 def select_vendored(tree):
     """Map each destination path in the consumer to (source path, executable) from the core tree."""
     selected = {}
@@ -550,6 +563,7 @@ def select_vendored(tree):
             dest = ".claude/harness/references/" + parts[1]
         if dest is None:
             continue
+        refuse_machine_file(path)
         if mode == "120000":
             raise HarnessError(f"{path} is a symlink in the core; symlinks cannot be vendored")
         selected[dest] = (path, mode == "100755")
@@ -1097,6 +1111,7 @@ def sync_user(tag, from_=None, source=None, config_dir=None):
             if not members:
                 raise HarnessError(f"{tag} has no skill {name}")
             for path in members:
+                refuse_machine_file(path)
                 if tree.entries[path][0] == "120000":
                     raise HarnessError(f"{path} is a symlink in the core; symlinks cannot be installed")
             wanted[name] = members
@@ -2287,6 +2302,108 @@ def cmd_worktrees(args):
     return 0
 
 
+# ---------------------------------------------------------------------------------------
+# doctor: what this machine still lacks (D43.1)
+# ---------------------------------------------------------------------------------------
+
+# The host calls a run makes (door 2); each is the host tool's full name, set in the machine file.
+HOST_KEYS = ["delegate_tool", "restart_tool", "wait_tool", "worktree_tool", "launch_tool"]
+
+
+def lock_ref(text):
+    """The `ref` of a lock file's text, or "?" when it holds none."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "?"
+    return str(data.get("ref") or "?") if isinstance(data, dict) else "?"
+
+
+def checkout_line(path):
+    """One line about a consumer's main checkout when it is detached or behind its default branch
+    (as last fetched: the doctor never fetches), else None."""
+    try:
+        main, _blocks, default, base = worktree_repo(path)
+    except HarnessError as exc:
+        return f"checkout {path}: {exc}"
+    if base is None:
+        return f"checkout {main}: no {default} branch to compare with"
+    branch = git(main, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.decode().strip()
+    behind = int(git_out(main, "rev-list", "--count", f"HEAD..{base}"))
+    if branch and behind == 0:
+        return None
+    lock = main / LOCK_RELATIVE
+    here = lock_ref(lock.read_text(encoding="utf-8")) if lock.is_file() else "none"
+    shown = git(main, "show", f"{base}:{LOCK_RELATIVE}", check=False)
+    there = lock_ref(shown.stdout.decode("utf-8", "replace")) if shown.returncode == 0 else "none"
+    where = branch or f"detached at {git_out(main, 'rev-parse', '--short=12', 'HEAD')}"
+    return f"checkout {main}: {where}, {behind} commits behind {base}, harness {here} ({base} has {there})"
+
+
+def wired_commands(settings_path):
+    """Every hook command a Claude settings.json wires, as a set; empty when unreadable."""
+    try:
+        data = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    commands = set()
+    for entries in (hooks.values() if isinstance(hooks, dict) else []):
+        for entry in entries if isinstance(entries, list) else []:
+            for hook in (entry.get("hooks") or []) if isinstance(entry, dict) else []:
+                if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                    commands.add(hook["command"])
+    return commands
+
+
+def cmd_doctor(args):
+    common = kickoff_common()
+    machine_path = common.machine_file()
+    machine = common.machine_profile()
+    findings = []
+    if not machine_path.is_file():
+        info(f"no machine file at {machine_path}")
+    for key in HOST_KEYS:
+        if not common.setting(machine, key):
+            findings.append(f"host key {key} is none: set it in {machine_path}")
+
+    consumers_file = Path(args.consumers).expanduser() if args.consumers else common.config_dir() / "consumers.yaml"
+    listed = []
+    if consumers_file.is_file():
+        try:
+            listed = parse_profile_text(consumers_file.read_text(encoding="utf-8"), str(consumers_file)).get("consumers") or []
+        except HarnessError as exc:
+            findings.append(f"consumers file {exc}")
+        if not isinstance(listed, list):
+            findings.append(f"consumers file {consumers_file}: 'consumers' must be a list")
+            listed = []
+    else:
+        info(f"no consumers file at {consumers_file}: no checkout checked")
+    for item in listed:
+        line = checkout_line(Path(os.path.expanduser(str(item))))
+        if line:
+            findings.append(line)
+
+    dirs = machine.get("config_dirs") or []
+    dirs = [dirs] if isinstance(dirs, str) and dirs.strip().lower() != "none" else dirs if isinstance(dirs, list) else []
+    if not dirs:
+        info(f"no config_dirs in {machine_path}: no Claude config dir checked")
+    for raw in dirs:
+        config = Path(os.path.expanduser(str(raw)))
+        wired = wired_commands(config / "settings.json")
+        for name in USER_HOOKS:
+            # A user hook is there when its file is installed and settings.json calls it.
+            if not (config / "harness" / "hooks" / name).is_file() or USER_HOOK_PREFIX + name not in wired:
+                findings.append(f"config dir {config} lacks the user hook {name}: "
+                                f"run `harness sync <tag> --user --config-dir {config}`")
+    for line in findings:
+        print(line)
+    if findings:
+        return 1
+    info("nothing to fix")
+    return 0
+
+
 def cmd_release(args):
     core = Path(args.core or default_core()).resolve()
     branch = args.branch
@@ -2459,6 +2576,13 @@ def build_parser():
     p.add_argument("--remove", action="store_true",
                    help="after a yes on the input, remove the listed worktrees with their run folders and QA containers")
     p.set_defaults(func=cmd_worktrees)
+
+    p = sub.add_parser("doctor", help="name each host key the machine file leaves unset, each consumer checkout "
+                                      "behind its default branch and each config dir lacking a user hook")
+    p.add_argument("--consumers",
+                   help="file listing consumer repositories (default: ~/.config/cdv-harness/consumers.yaml, "
+                        "$XDG_CONFIG_HOME/cdv-harness/consumers.yaml when that is set)")
+    p.set_defaults(func=cmd_doctor)
     return parser
 
 

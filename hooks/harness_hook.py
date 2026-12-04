@@ -12,6 +12,7 @@ where there is no profile. Standard library only.
 """
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -67,12 +68,72 @@ def parse_profile(text):
     return values
 
 
+def machine_file():
+    """The machine settings file (door 1): `$XDG_CONFIG_HOME/cdv-harness/machine.yaml` when that
+    variable holds an absolute path, `~/.config/cdv-harness/machine.yaml` otherwise."""
+    base = os.environ.get("XDG_CONFIG_HOME", "")
+    root = Path(base) if base and os.path.isabs(base) else Path.home() / ".config"
+    return root / "cdv-harness" / "machine.yaml"
+
+
+_MACHINE_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.-]*):(?:[ ]+(.*))?$")
+
+
+def machine_errors(text):
+    """(line number, reason) of the first line that is not flat YAML, or None; the same check as
+    cdv-kickoff's `run_common.machine_errors`."""
+    in_list, seen = False, set()
+    for number, raw in enumerate(text.splitlines(), start=1):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "\t" in raw:
+            return number, "a tab character"
+        if stripped == "-" or stripped.startswith("- "):
+            if not in_list:
+                return number, "a list item with no `key:` line above it"
+            continue
+        match = _MACHINE_KEY_RE.match(raw.rstrip())
+        if not match:
+            return number, "not a `key: value` line"
+        key, value = match.group(1), (match.group(2) or "").strip()
+        if key in seen:
+            return number, f"`{key}` twice"
+        if value[:1] in ("[", "{", "|", ">", "&", "*", "!"):
+            return number, "flow style, a block scalar, an anchor or a tag"
+        seen.add(key)
+        in_list = not value or value.startswith("#")
+    return None
+
+
+def machine_profile():
+    """The machine file's keys, {} when absent; a file that is not flat YAML is left out whole, with
+    one line on stderr naming the file and its first bad line."""
+    path = "machine.yaml"
+    try:
+        path = machine_file()
+        if not path.is_file():
+            return {}
+        text = path.read_text(encoding="utf-8")
+    except (OSError, RuntimeError, UnicodeDecodeError) as exc:
+        print(f"cdv-harness: {path}: unreadable ({exc}); using the repository profile alone", file=sys.stderr)
+        return {}
+    error = machine_errors(text)
+    if error:
+        print(f"cdv-harness: {path}:{error[0]}: {error[1]}; using the repository profile alone", file=sys.stderr)
+        return {}
+    return parse_profile(text)
+
+
 def load_profile():
-    """The repository profile with the machine's local profile over it, or None when absent."""
+    """The repository profile, the machine file over it and the checkout's local profile over both
+    (`profile.yaml` < `machine.yaml` < `profile.local.yaml`, door 1), or None when the repository
+    has no profile."""
     base = harness_dir() / "profile.yaml"
     if not base.is_file():
         return None
     profile = parse_profile(base.read_text(encoding="utf-8"))
+    profile.update(machine_profile())
     local = base.with_name("profile.local.yaml")
     if local.is_file():
         profile.update(parse_profile(local.read_text(encoding="utf-8")))

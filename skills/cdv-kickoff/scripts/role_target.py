@@ -4,7 +4,7 @@
     role_target.py <role> [--named-by-user] [--root <repo>] [--run <run profile>]
 
 Reads the role line `role_<role>: <account> <model alias> <effort>` of the repository profile
-(`.claude/harness/profile.yaml`, with `profile.local.yaml` over it) - or of the run profile given
+(`.claude/harness/profile.yaml`, the machine file and `profile.local.yaml` over it) - or of the run profile given
 with --run, whose role line wins for that run - and maps the account through `account_<name>` and
 the alias through `model_<alias>`. Prints one JSON object: role, provider, model, effort,
 delegate_tool. Exits 2 naming the missing key when the role, its role line, its `account_<name>`
@@ -40,10 +40,10 @@ def resolve(role, profile, run_values=None, named_by_user=False):
         raise ScriptError(f"`{key}` resolves to `fable`, which runs only when the user names it for this run (--named-by-user)")
     provider = setting(profile, f"account_{account}")
     if not provider:
-        raise ScriptError(f"`account_{account}` is not declared (profile.local.yaml maps the account to the host's provider id)")
+        raise ScriptError(f"`account_{account}` is not declared (the machine file or profile.local.yaml maps the account to the host's provider id)")
     model = setting(profile, f"model_{alias}")
     if not model:
-        raise ScriptError(f"`model_{alias}` is not declared (profile.local.yaml maps the alias to the host's model id)")
+        raise ScriptError(f"`model_{alias}` is not declared (the machine file or profile.local.yaml maps the alias to the host's model id)")
     return {
         "role": role,
         "provider": provider,

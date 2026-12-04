@@ -1,5 +1,6 @@
 """Shared fixtures: a minimal core with tags, a consumer repository, a bare remote and fake CLIs."""
 
+import atexit
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -12,6 +13,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+# Every profile reader merges the machine file (`$XDG_CONFIG_HOME/cdv-harness/machine.yaml`): the
+# tests point it at an empty folder of their own, so the machine's real file never changes a result.
+# A test that needs a machine file writes one under its own XDG_CONFIG_HOME.
+_EMPTY_CONFIG = tempfile.mkdtemp(prefix="harness-test-config-")
+os.environ["XDG_CONFIG_HOME"] = _EMPTY_CONFIG
+atexit.register(shutil.rmtree, _EMPTY_CONFIG, True)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "bin" / "harness"

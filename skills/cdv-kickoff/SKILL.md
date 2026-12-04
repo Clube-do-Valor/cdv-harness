@@ -66,16 +66,17 @@ from any session. The flag is machine-wide and holds its expiry, so it goes off 
 
 ## Step 0 - Load the profile and the extension
 
-1. Read `.claude/harness/profile.yaml` and, when present, `.claude/harness/profile.local.yaml` (its
-   keys win). Stop when `profile.yaml` is missing: this skill runs only inside a consumer
-   repository.
+1. Read `.claude/harness/profile.yaml`, then, when present, the machine file
+   `~/.config/cdv-harness/machine.yaml` (`$XDG_CONFIG_HOME/cdv-harness/machine.yaml` when that is
+   set; its keys win), then, when present, `.claude/harness/profile.local.yaml` (its keys win over
+   both). Stop when `profile.yaml` is missing: this skill runs only inside a consumer repository.
 2. Read `<profile.extension_dir>/cdv-kickoff.md` when it exists. The extension only adds or
    restricts; where it and this skill differ, the extension wins for this repository.
 
 Below, `profile.<key>` is a value from the profile. A key that is missing or `none` means the
 repository does not have that thing: skip the step that needs it.
 
-The host tools `profile.delegate_tool`, `profile.restart_tool`, `profile.wait_tool` and `profile.worktree_tool` take their value on this machine from the consumer's local profile file (`.claude/harness/profile.local.yaml`, ignored by git), and the core ships each as `none`: this skill names no host's tool, and a key left `none` takes the fallback written where the key is used.
+The host tools `profile.delegate_tool`, `profile.restart_tool`, `profile.wait_tool` and `profile.worktree_tool` take their value on this machine from the machine file, which every checkout and worktree reads (or from the consumer's local profile file, `.claude/harness/profile.local.yaml`, ignored by git), and the core ships each as `none`; `harness doctor` names each one still unset: this skill names no host's tool, and a key left `none` takes the fallback written where the key is used.
 
 ## Step 1 - Read the request and the repository, fill the signals
 

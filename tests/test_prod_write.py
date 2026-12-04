@@ -439,6 +439,29 @@ class ProdWriteTest(ProdWriteCase):
                 self.assertIn(self.write(*args).returncode, (2, 3))
         self.assertEqual(self.ssh_calls(), [])
 
+    def test_prod_log_comes_from_the_machine_file_under_the_local_profile(self):
+        # Plan S1, criteria 1 and 6: profile.yaml < machine.yaml < profile.local.yaml.
+        config = self.tmp / "config"
+        self.env["XDG_CONFIG_HOME"] = str(config)
+        machine = config / "cdv-harness" / "machine.yaml"
+        machine.parent.mkdir(parents=True)
+        machine_log, local_log = self.tmp / "machine.log", self.tmp / "local.log"
+        self.profile(prod_log="none")
+        machine.write_text(f"prod_log: {machine_log}\n")
+        self.ok("--dry-run", self.snippet)
+        self.assertEqual(len(machine_log.read_text().splitlines()), 1)
+        (self.root / ".claude" / "harness" / "profile.local.yaml").write_text(f"prod_log: {local_log}\n")
+        self.ok("--dry-run", self.snippet)
+        self.assertEqual(len(local_log.read_text().splitlines()), 1)
+        self.assertEqual(len(machine_log.read_text().splitlines()), 1)
+        # A machine file that is not flat YAML is named and left out: the repository's `none` holds.
+        (self.root / ".claude" / "harness" / "profile.local.yaml").unlink()
+        machine.write_text(f"prod_log:\n  nested: {machine_log}\n")
+        proc = self.write("--dry-run", self.snippet)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn(f"{machine}:2:", proc.stderr)
+        self.assertIn("prod_log", proc.stderr)
+
     def test_executable(self):
         self.assertTrue(os.access(PROD_WRITE, os.X_OK))
 
