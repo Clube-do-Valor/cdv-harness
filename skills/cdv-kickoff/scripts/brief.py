@@ -5,7 +5,7 @@
     brief.py [--root <repo>] [--run <run profile>] orders [--root <repo>] [--run <run profile>]
 
 `render` prints the brief: what a child on any account needs and cannot inherit - the run profile
-path, the standing orders of the work folder, the role, the skill to load, the vendored references,
+path, the worktree the child works in (the root the brief is rendered for, as an absolute path), the standing orders of the work folder, the role, the skill to load, the vendored references,
 the gates of the repository profile (only the tests of the touched files before a commit), the
 handoff rule, where a side finding goes, and the unattended rule. The orchestrator adds the task of
 the stage below it.
@@ -125,6 +125,9 @@ def render_brief(root, profile_path, run, repo, role):
         "the developer added during the run.",
         f"Run profile: `{relative}` - read it next: it is the contract of this run "
         f"(track {run['track']}, mode {run['mode']}, workspace {run['workspace']}).",
+        f"Worktree: `{root}` - the run's worktree: you are started from it and work only in it, with no "
+        "isolation of your own (no second worktree) and never in another checkout of the repository; every "
+        "path of this brief is relative to it.",
         f"Work folder: `{folder}/` - status, handoffs, findings, QA report, manifest and screenshots go here; never commit it.",
         f"Role: `{role}`.",
         f"Skill to load: `{skill}` (`.claude/skills/{skill}/SKILL.md`) - {task}.",

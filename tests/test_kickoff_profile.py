@@ -152,6 +152,18 @@ class ProposeProfileTest(ProposeCase):
                 self.assertEqual(self.propose(**overrides)["track"], "big")
         self.assertEqual(self.propose(migration="schema")["track"], "medium")
 
+    def test_repositories_signal_names_the_repositories_or_counts_them(self):
+        # The names are what tells the kickoff a request belongs elsewhere; a bare count still reads.
+        self.assertEqual(self.propose(repositories=["app"])["track"], "small")
+        self.assertEqual(self.propose(repositories=["app", "billing"])["track"], "big")
+        self.assertEqual(self.propose(repositories=1)["track"], "small")
+        for bad in ([], [""], ["app", 2], 0, True, "app"):
+            with self.subTest(repositories=bad):
+                proc = script("propose_profile.py", "--signals", json.dumps(dict(BASE_SIGNALS, repositories=bad)))
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+                self.assertIn("`repositories`", proc.stderr)
+                self.assertEqual(proc.stdout, "")
+
     def test_small_is_autonomous_without_planning(self):
         profile = self.on_track("small")
         self.assertEqual(profile["track"], "small")

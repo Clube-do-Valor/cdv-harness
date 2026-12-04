@@ -45,6 +45,13 @@ every new child read them from here.
    logs it in `decisions.md` of the work folder. A judge child approves a ready plan
    (`away.py approve-plan`), and the run then stops at the open pull request. When the developer is
    back, `away.py back` gives them one list of every logged decision.
+11. **A step of a few tool calls is the orchestrator's.** A card write, a Slack draft, a merge, a
+   pipeline read: the orchestrator does it itself, never through a child. A child is for a piece of
+   work (a slice, a review, a fix pass, a QA walk), not for a step the orchestrator's own session
+   can do.
+12. **The run lives in its worktree.** The orchestrator and every child work in the run's worktree,
+   the path each brief names (`Worktree:`): a child is started from there, with no isolation of its
+   own, and nobody builds in the main checkout or in another repository's checkout.
 
 ## Added during the run
 

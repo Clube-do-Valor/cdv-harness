@@ -14,7 +14,7 @@ from test_kickoff_profile import SCRIPTS, SKILL, VALID_RUN, SkillProse, assert_s
 ORDERS_TEMPLATE = REPO_ROOT / "skills" / "cdv-kickoff" / "references" / "standing-orders.md"
 GRILLING = REPO_ROOT / "skills" / "cdv-grilling" / "SKILL.md"
 ALL_ROLES = ["orchestrator", "builder", "builder_risk", "verifier", "reviewer", "fixer", "qa", "research", "judge"]
-HOST_TOOL_KEYS = ["restart_tool", "delegate_tool", "wait_tool", "worktree_tool"]
+HOST_TOOL_KEYS = ["restart_tool", "delegate_tool", "wait_tool", "worktree_tool", "launch_tool"]
 # What the developer is never told to do to keep a run going (D36).
 ASK_TO_CONTINUE = [r"start a fresh thread", r"say [\"“]?continue[\"”]? here"]
 
@@ -446,6 +446,29 @@ class BriefTest(RepoCase):
         self.assertRegex(rule.group(0), r"own test records")
         self.assertRegex(rule.group(0), r"Stop and ask before .*person or a live automation.*production.*deploys")
 
+    def test_brief_names_the_worktree_the_child_works_in(self):
+        # Criterion 14: the absolute path of the root the brief is rendered for, for every role.
+        self.write_run()
+        for role in ALL_ROLES:
+            with self.subTest(role=role):
+                brief = self.render(role).stdout
+                line = [l for l in brief.splitlines() if l.startswith("Worktree: ")]
+                self.assertEqual(len(line), 1, brief)
+                self.assertTrue(line[0].startswith(f"Worktree: `{self.repo}` - "), line[0])
+                self.assertRegex(line[0], r"started from it")
+                self.assertRegex(line[0], r"no isolation of your own")
+                self.assertRegex(line[0], r"never in another checkout")
+        # Rendered for another root, it names that one.
+        other = self.tmp / "run-worktree"
+        (other / ".claude" / "harness").mkdir(parents=True)
+        (other / ".claude" / "harness" / "profile.yaml").write_text(ROLE_PROFILE)
+        run = other / ".specs" / "features" / "invoice-export" / "run.yaml"
+        run.parent.mkdir(parents=True)
+        run.write_text(VALID_RUN)
+        brief = script("brief.py", "--root", other, "render", "builder").stdout
+        self.assertIn(f"Worktree: `{other}` - ", brief)
+        self.assertNotIn(str(self.repo), brief)
+
     def test_no_run_profile_exits_2(self):
         proc = self.render("builder")
         self.assertEqual(proc.returncode, 2, proc.stdout)
@@ -677,7 +700,7 @@ class OrchestratorProseTest(SkillProse):
         step4 = step_text(4)
         assert_skill_sentence(
             self, step4, r"every run", r"fresh worktree", r"new branch", r"freshly fetched",
-            r"`profile\.default_branch`", r"before the run profile is written",
+            r"`profile\.default_branch`", r"before any stage starts",
         )
         assert_skill_sentence(self, step4, r"through `profile\.worktree_setup_script` when (it is )?present")
         assert_skill_sentence(
@@ -686,10 +709,16 @@ class OrchestratorProseTest(SkillProse):
         )
         assert_skill_sentence(self, step4, r"setup script (that )?fails", r"git commands", r"go on")
         assert_skill_sentence(self, step4, r"main checkout is never built in")
-        # The move into another thread keeps the wording of Step 6 (D35).
-        assert_skill_sentence(self, step4, r"`profile\.worktree_tool`", r"new thread", r"Step 6")
+        # The run is placed by the script, after the run profile and the standing orders are written.
+        self.assertLess(step4.index("`brief.py orders`"), step4.index("run_place.py move --run"))
+        # A run of this repository stays in its thread; only a launch into another repository leaves
+        # one behind, with the wording of D35.
         assert_skill_sentence(
-            self, step_text(6), r"`profile\.worktree_tool` moves the run into a new thread", r"last message",
+            self, step_text(6), r"never leaves its thread", r"`profile\.worktree_tool` moves the thread itself",
+            r"`profile\.worktree_tool` `none`", r"cut from this thread",
+        )
+        assert_skill_sentence(
+            self, step_text(6), r"`profile\.launch_tool` starts the run in a thread of another repository", r"last message",
             r"\bfinished\b", r"names the thread that now runs the work", r"nothing will come back to it", r"relays nothing",
         )
         # The key is the consumer's, optional, `none` when absent.
@@ -706,7 +735,7 @@ class OrchestratorProseTest(SkillProse):
         kickoff = SKILL.read_text(encoding="utf-8")
         grilling = GRILLING.read_text(encoding="utf-8")
         moves = {
-            "kickoff": (kickoff, r"`profile\.worktree_tool` moves the run into a new thread"),
+            "kickoff": (kickoff, r"`profile\.launch_tool` starts the run in a thread of another repository"),
             "grilling": (section_text("Closing", GRILLING), r"exit starts (the|a) kickoff in another thread"),
         }
         for name, (text, move) in moves.items():

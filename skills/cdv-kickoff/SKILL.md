@@ -33,7 +33,8 @@ repository root:
 | `run_profile.py validate <file>` | one line per error, naming the key | `0`, `1` invalid |
 | `run_status.py start\|done\|retry <stage> [--child <id>] [--waiting <what>] [--line <text>]`, `run_status.py show` | the order (`verify` and `review` together, `fix` after both), the Verifier cap, the retries, one line per stage; each change rewrites the machine's status page | `0`, `2` unknown stage, `3` refused |
 | `role_target.py <role> [--run <file>] [--named-by-user]` | JSON target of a role: provider, model, effort | `0`, `2` a key not declared |
-| `brief.py render <role>` | the brief a child starts from | `0`, `2` no run profile |
+| `run_place.py check`, `run_place.py launch --signals <file> --request <file> [--answer <text> ...]`, `run_place.py move --run <file> [--prefix <prefix>] [--fallback]` (or `move --early --feature <slug> --request <one line>`), `run_place.py adopt --run <file>` | where the run lives: whether this checkout's harness is older than the default branch's, whether the request belongs to another repository (then the launch handoff file), how the run goes into its fresh worktree (`place: host`, `cut`, `stay` or `here`), and the run profile and work folder brought into the worktree | `0`; `check`: `3` older; `launch`: `3` another repository; `adopt`: `3` two run profiles; `2` a bad argument |
+| `brief.py render <role>` | the brief a child starts from, naming the worktree it works in | `0`, `2` no run profile |
 | `brief.py orders` | writes `standing-orders.md` and `handoffs/` into the work folder; keeps a `standing-orders.md` already there | `0`, `2` no run profile |
 | `away.py decide --question <text> --option <o> ... [--recommended <o>] [--chosen <o> --judge <id>] [--folder <dir>]` | while away, takes the recommended option (or a judge's) and appends it to `decisions.md` of the work folder | `0` taken, `2` no recommended option (a judge decides) or a bad option, `3` the developer is here |
 | `away.py approve-plan --judge <id>` | while away, rewrites the run profile with `approved_by: judge` and `after_pr: stop` and logs the approval | `0`, `3` the developer is here |
@@ -72,11 +73,13 @@ from any session. The flag is machine-wide and holds its expiry, so it goes off 
    both). Stop when `profile.yaml` is missing: this skill runs only inside a consumer repository.
 2. Read `<profile.extension_dir>/cdv-kickoff.md` when it exists. The extension only adds or
    restricts; where it and this skill differ, the extension wins for this repository.
+3. Run `python3 .claude/skills/cdv-kickoff/scripts/run_place.py check`. Exit `0`: go on to Step 1.
+   Exit `3` means this checkout's harness `ref` is older than its default branch's: before Step 1, name the feature's slug from the request's title, without reading further, run the `run_place.py move --early --feature <slug> --request <one line>` command it prints, and do what its `place:` line says (the cases of Step 4), so the request is read and the screen is asked from the current harness.
 
 Below, `profile.<key>` is a value from the profile. A key that is missing or `none` means the
 repository does not have that thing: skip the step that needs it.
 
-The host tools `profile.delegate_tool`, `profile.restart_tool`, `profile.wait_tool` and `profile.worktree_tool` take their value on this machine from the machine file, which every checkout and worktree reads (or from the consumer's local profile file, `.claude/harness/profile.local.yaml`, ignored by git), and the core ships each as `none`; `harness doctor` names each one still unset: this skill names no host's tool, and a key left `none` takes the fallback written where the key is used.
+The host tools `profile.delegate_tool`, `profile.restart_tool`, `profile.wait_tool`, `profile.worktree_tool` and `profile.launch_tool` take their value on this machine from the machine file, which every checkout and worktree reads (or from the consumer's local profile file, `.claude/harness/profile.local.yaml`, ignored by git), and the core ships each as `none`; `harness doctor` names each one still unset: this skill names no host's tool, and a key left `none` takes the fallback written where the key is used.
 
 ## Step 1 - Read the request and the repository, fill the signals
 
@@ -98,13 +101,19 @@ profile itself always comes from `propose_profile.py`.
 | `external_integration` | the external systems the change talks to, as a list (empty when none) |
 | `external_integration_changed` | the change writes to one of them or changes what is exchanged with it (fields, format, events); `false` when it only reads |
 | `access_kernel`, `money_or_contract`, `one_way_door` | the change touches access or permission, money or a contract, or something hard to reverse |
-| `repositories` | how many repositories change |
+| `repositories` | the repositories that change, as a list of their names (each one's `profile.repo_name`; this repository's own name when only it changes) |
 | `origin`, `waiting_reply` | `card`, `chat-thread`, `brief` or `direct`; someone is waiting for an answer |
 | `owner_must_validate` | a business rule someone must confirm before the build |
 | `no_precedent` | nothing like it exists in the code yet |
 
 Save the object as `signals.json` in the work folder (Step 4) and keep it: it is the record of why
 the profile is what it is.
+
+Then save the request word for word as `request.md` beside it and run `python3 .claude/skills/cdv-kickoff/scripts/run_place.py launch --signals <work folder>/signals.json --request <work folder>/request.md`, with one `--answer <text>` per answer the developer already gave:
+
+- Exit `0`: this repository is among the ones the `repositories` signal names, so the run stays here: go on to Step 2. A feature that changes two repositories is one card with one plan and one pull request per repository, each plan its own run in its own repository.
+- Exit `3`: the request belongs to another repository than this thread's (the `repositories` signal names it, and not this one), and no run is driven here with another repository's profile. The script wrote `handoffs/launch-01.md` in the work folder (the request word for word, the answers given, the signals): call `profile.launch_tool` with that repository's project, a fresh worktree from its default branch and the message the script printed, then end this thread as Step 6 says of a thread the run left.
+- With `profile.launch_tool` `none`, the script prints the handoff file's path and the one line to paste in a thread of the other repository: give the developer both and stop the run there.
 
 ## Step 2 - Propose
 
@@ -156,14 +165,7 @@ list, `--answer optional=none` when the developer declines every optional step):
 the mode, the rounds and the review. A free-text answer that names no profile value is a decision
 for the plan: carry it into the grilling.
 
-## Step 4 - Write and validate the run profile
-
-Every run that builds starts in a fresh worktree, on a new branch cut from the freshly fetched default branch, whatever its track, before the run profile is written: fetch `profile.default_branch` from the remote and cut the branch `<prefix>/<feature>` (a prefix of `profile.branch_prefixes`) from it in a new worktree, through `profile.worktree_setup_script` when present.
-`profile.worktree_setup_script` is the repository's one step that fetches, cuts the worktree and prepares it (dependencies, environment file, local profile), called as `<script> <branch>` from the main checkout; it prints the worktree's path on its last line.
-With `profile.worktree_setup_script` `none`, run `git fetch origin <profile.default_branch>`, then `git worktree add -b <branch> ../<profile.repo_name>-<feature> origin/<profile.default_branch>`.
-A setup script that fails is a mechanical step: run the two git commands above instead, note it in the work folder and go on.
-From then on the run works in that worktree: the work folder (with `signals.json`), the run profile, the skills and the scripts are read and written there, and the main checkout is never built in.
-When `profile.worktree_tool` is set, the run then moves into a new thread working in that worktree, and this thread ends as Step 6 says.
+## Step 4 - Write and validate the run profile, then place the run
 
 When the screen is answered (on a small track, its one `after_pr` question), write the run
 profile file from the script's output, unedited:
@@ -180,6 +182,21 @@ Then run `python3 .claude/skills/cdv-kickoff/scripts/run_profile.py validate <fi
 Then, before any stage starts, run `brief.py orders`: it writes `standing-orders.md` (the core's [template](references/standing-orders.md)) and the `handoffs/` folder into the work folder, and keeps a `standing-orders.md` already there.
 Every child's brief points at that file, and a rule the developer adds while the run is open goes
 at its end, so the next session and every new child carry it.
+
+Then place the run. Every run that builds lives in a fresh worktree, on a new branch `<prefix>/<feature>` (a prefix of `profile.branch_prefixes`) cut from the freshly fetched `profile.default_branch` of the remote, whatever its track, before any stage starts.
+Run `python3 .claude/skills/cdv-kickoff/scripts/run_place.py move --run <run profile>` (with `--prefix <prefix>` when the branch is not a `feat`), and do what its first line, `place:`, says:
+
+- `place: host` (`profile.worktree_tool` is set): write the handoff file it names (`handoffs/orchestrator-NN.md`: the request, the screen's answers, what is next), call `profile.worktree_tool` with the branch `<prefix>/<feature>` it prints, from the remote default branch, and its continuation message, which names the run profile, the standing orders and the handoff file, and end the turn.
+  This same thread then goes on in the worktree with a fresh context: its first action is the `run_place.py adopt --run <file>` the message names, which brings the run profile and its work folder into the worktree.
+  When the call fails, run the `--fallback` command the script printed and take the case it prints.
+- `place: cut` (`profile.worktree_tool` is `none`): cut the worktree from this session with the commands it prints, through `profile.worktree_setup_script` when present, run the `adopt` command it prints, and go on from the worktree in this same session.
+- `place: stay`: this thread already works in a worktree that holds nothing of its own (a thread `profile.launch_tool` started, or one moved before Step 1): run the commands it prints (a fast-forward, the branch's name) and stay.
+- `place: here`: an investigation builds nothing, so it has no worktree.
+
+`profile.worktree_setup_script` is the repository's one step that fetches, cuts the worktree and prepares it (dependencies, environment file, local profile), called as `<script> <branch>` from the main checkout; it prints the worktree's path on its last line.
+With `profile.worktree_setup_script` `none`, the commands are `git fetch origin <profile.default_branch>`, then `git worktree add -b <branch> ../<profile.repo_name>-<feature> origin/<profile.default_branch>`, both on the main checkout.
+A setup script that fails is a mechanical step: run the two git commands instead, note it in the work folder and go on.
+From then on the run works in that worktree: the work folder (with `signals.json`), the run profile, the skills and the scripts are read and written there, every child is started from there, and the main checkout is never built in.
 
 ## Step 5 - Mode `investigate`
 
@@ -214,7 +231,7 @@ For each stage:
    effort; `brief.py render <role>` gives the brief, to which you add the stage's task in a few
    lines. Exit `2` names the profile key to declare: stop and ask for it, never guess a model.
 3. Start the child with `profile.delegate_tool`, naming the provider, the model and the effort of
-   the target. Where `profile.delegate_tool` is `none`, run each child stage as a native subagent on the model of the role (the `model` of `role_target.py`), never on an inherited model.
+   the target. Start every `profile.delegate_tool` child from the run's worktree, the path its brief names on the `Worktree:` line: with no isolation of its own (or with the worktree's project, where the host asks for one), never in the main checkout and never in another repository's checkout. Where `profile.delegate_tool` is `none`, run each child stage as a native subagent on the model of the role (the `model` of `role_target.py`), never on an inherited model.
 4. When the stage's result is back and its gate is green, `run_status.py done <stage> --child <id>`.
    With no finding in either review, record `fix` as started and done at once.
 
@@ -247,7 +264,9 @@ Handoffs, restarts and stops (the standing orders of the work folder say the sam
 - A finished child is never sent a second message: more work starts a new child from its handoff file (`handoffs/<role>-NN.md`). The review, the code review and QA never run in a builder's session.
 - Do not poll a running child: end the turn, and its report wakes this session.
 - A run stops only at the stops of its run profile, for a decision that is the developer's (through the question dialog), and at its end. A handoff, a restart, a worktree to cut or a child that failed is never a stop: when a mechanical step fails, take its fallback, note it in the work folder and go on.
-- When `profile.worktree_tool` moves the run into a new thread (working in the run's fresh worktree), this thread's last message says that it is finished, names the thread that now runs the work as the orchestrator, and says that nothing will come back to it; from then on it relays nothing, no question and no status. With `profile.worktree_tool` `none`, the run's worktree is cut from this thread and the run stays here.
+- When `profile.launch_tool` starts the run in a thread of another repository (Step 1), this thread's last message says that it is finished, names the thread that now runs the work as the orchestrator, and says that nothing will come back to it; from then on it relays nothing, no question and no status.
+- A run of this repository never leaves its thread: `profile.worktree_tool` moves the thread itself into the run's worktree, and with `profile.worktree_tool` `none` the worktree is cut from this thread and the run goes on in it.
+- A step of a few tool calls (a card write, a Slack draft, a merge, a pipeline read) is done by this session, the orchestrator, never by a child.
 
 With `after_pr: stop` the run ends at the open pull request: its description carries the review
 result, the QA steps with their screenshots, what stayed open after verification and the pipeline

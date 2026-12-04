@@ -47,6 +47,9 @@ ALLOWED = dict(RUN_SCALARS, **RUN_OPTIONAL)
 
 BOOL = "bool"
 COUNT = "count"
+# The repositories that change: their names (each its `profile.repo_name`), which is what tells the
+# kickoff that a request belongs to another repository; a bare count, as written before, still reads.
+REPOSITORIES = "repositories"
 # Signal -> its set. A tuple is an enum; `count` a whole number >= its minimum.
 SIGNALS = {
     "feature": "slug",
@@ -62,7 +65,7 @@ SIGNALS = {
     "access_kernel": BOOL,
     "money_or_contract": BOOL,
     "one_way_door": BOOL,
-    "repositories": (COUNT, 1),
+    "repositories": REPOSITORIES,
     "origin": ("card", "chat-thread", "brief", "direct"),
     "waiting_reply": BOOL,
     "owner_must_validate": BOOL,
@@ -106,6 +109,8 @@ def check_signals(signals):
             ok = isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
         elif kind == "slug":
             ok = isinstance(value, str) and bool(SLUG_RE.match(value))
+        elif kind == REPOSITORIES:
+            ok = repository_count(value) >= 1
         elif kind[0] == COUNT:
             ok = isinstance(value, int) and not isinstance(value, bool) and value >= kind[1]
         else:
@@ -114,9 +119,21 @@ def check_signals(signals):
             raise ScriptError(f"signals: `{key}` has the value {json.dumps(value)}, outside its set ({describe(kind)})")
 
 
+def repository_count(value):
+    """How many repositories the signal holds: the length of a list of names, or a count; 0 when it
+    is neither."""
+    if isinstance(value, list):
+        return len(value) if all(isinstance(v, str) and v.strip() for v in value) else 0
+    if isinstance(value, int) and not isinstance(value, bool):
+        return max(value, 0)
+    return 0
+
+
 def describe(kind):
     if kind == BOOL:
         return "true or false"
+    if kind == REPOSITORIES:
+        return "the names of the repositories that change, as a list, or a whole number from 1"
     if kind == "list":
         return "a list of names"
     if kind == "slug":
@@ -158,7 +175,7 @@ def big_signal(s):
         # an integration only read from, with nothing exchanged changed, does not make a run big (D9)
         or (bool(s["external_integration"]) and s["external_integration_changed"])
         or s["access_kernel"]
-        or s["repositories"] > 1
+        or repository_count(s["repositories"]) > 1
         or s["migration"] == "data"
     )
 

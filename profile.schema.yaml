@@ -335,7 +335,7 @@ variables:
   worktree_tool:
     type: string
     required: false
-    description: Name of the host tool that moves a kickoff run into a new thread working in the run's fresh worktree, set per machine in the machine settings file (or the local profile file); default `none` - the worktree is cut from the current thread and the run stays there.
+    description: Name of the host tool that moves the thread a kickoff runs in into the run's fresh worktree - a new branch cut from the remote default branch - and resumes it there, with a fresh context, from a continuation message, set per machine in the machine settings file (or the local profile file); default `none` - the worktree is cut from the current session, which goes on from it.
   wait_tool:
     type: string
     required: false
