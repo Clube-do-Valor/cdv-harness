@@ -3,6 +3,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -366,107 +367,412 @@ class FailOpenTest(HookCase):
         self.assertEqual(sorted(p.name for p in self.hooks_dir.iterdir() if p.is_dir()), [])
 
 
-class HarnessAgeTest(HookCase):
-    """SessionStart hook: one line when the checkout's harness is older than the default branch's (D8)."""
+class CheckoutFreshTest(HarnessTestCase):
+    """SessionStart hook installed per user (door 3): a main checkout on its default branch is
+    fast-forwarded, a parked one gets one line, and nothing else is ever touched (criteria 15 to 18).
+    Every repository is a temporary one with a local bare remote: nothing reaches the network."""
+
+    HOOK = REPO_ROOT / "hooks" / "checkout-fresh"
 
     def setUp(self):
         super().setUp()
-        self.write_profile("repo_name: app\ndefault_branch: main\n")
         self.origin = self.tmp / "origin.git"
-        self.git(self.tmp, "init", "-q", "--bare", str(self.origin))
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.origin))
         self.seed = self.tmp / "seed"
-        self.seed.mkdir()
-        self.git(self.seed, "init", "-q", "-b", "main")
-        self.publish("v0.4.0")
-        self.git(self.repo, "init", "-q", "-b", "main")
-        self.git(self.repo, "remote", "add", "origin", str(self.origin))
-        self.git(self.repo, "fetch", "-q", "origin")
+        self.git(self.tmp, "clone", "-q", str(self.origin), str(self.seed))
+        self.publish("v0.5.0", {".claude/harness/profile.yaml": "repo_name: app\ndefault_branch: main\n",
+                                "notes.txt": "one\n"})
+        self.repo = self.clone("checkout")
+
+    # -- fixtures -------------------------------------------------------------------------
 
     def lock(self, ref):
         return json.dumps({"schema": 1, "source": "https://example.com/acme/harness.git", "ref": ref}, indent=2) + "\n"
 
-    def publish(self, ref):
-        """The default branch of the remote now carries a lock at `ref`."""
-        (self.seed / ".claude").mkdir(exist_ok=True)
-        (self.seed / ".claude" / "harness.lock").write_text(self.lock(ref))
+    def publish(self, ref=None, files=None, branch="main"):
+        """One more commit on the remote's `branch`, with a lock at `ref` when one is given."""
+        files = dict(files or {})
+        if ref:
+            files[".claude/harness.lock"] = self.lock(ref)
+        if not files:
+            files["notes.txt"] = f"{random.random()}\n"
+        self.write_tree(self.seed, files)
         self.git(self.seed, "add", "-A")
-        self.git(self.seed, "commit", "-q", "-m", f"chore(harness): sync core {ref}")
-        self.git(self.seed, "push", "-q", str(self.origin), "main")
+        self.git(self.seed, "commit", "-q", "-m", f"chore: publish {ref or 'a change'}")
+        self.git(self.seed, "push", "-q", "origin", f"HEAD:{branch}")
 
-    def checkout_at(self, ref, repo=None):
-        (repo or self.repo).joinpath(".claude", "harness.lock").write_text(self.lock(ref))
+    def clone(self, name):
+        path = self.tmp / name
+        self.git(self.tmp, "clone", "-q", str(self.origin), str(path))
+        return path
 
-    def start(self, payload=None):
-        event = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup", "cwd": str(self.repo)}
-        return self.hook("harness-age", event if payload is None else payload)
+    def head(self, repo=None):
+        return self.git(repo or self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def remote_head(self, branch="main"):
+        return self.git(self.origin, "rev-parse", branch).stdout.strip()
+
+    def start(self, folder=None, payload=None, cwd=None, env=None):
+        folder = folder or self.repo
+        event = {"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup", "cwd": str(folder)}
+        data = json.dumps(event) if payload is None else payload
+        return subprocess.run([str(self.HOOK)], input=data, text=True, capture_output=True,
+                              cwd=str(cwd or folder), env=env or self.env)
+
+    def one_line(self, proc):
+        """The hook's single line; it always exits 0 with nothing on stderr."""
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stderr, "")
+        lines = proc.stdout.splitlines()
+        self.assertEqual(len(lines), 1, proc.stdout)
+        self.assertTrue(lines[0].startswith("harness: app "), lines[0])
+        return lines[0]
 
     def assertQuiet(self, proc):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(proc.stdout, "")
+        self.assertEqual(proc.stderr, "")
 
-    def test_harness_age_warns_only_when_the_lock_is_older(self):
-        # Older: one warning line naming both versions.
-        self.checkout_at("v0.3.0")
-        older = self.start()
-        self.assertEqual(older.returncode, 0, older.stdout + older.stderr)
-        lines = [line for line in older.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(lines), 1, older.stdout)
-        self.assertIn("v0.3.0", lines[0])
-        self.assertIn("v0.4.0", lines[0])
-        self.assertIn("origin/main", lines[0])
-        self.assertEqual(older.stderr, "")
-        # Equal: nothing. Newer than the remote: nothing.
-        self.checkout_at("v0.4.0")
-        self.assertQuiet(self.start())
-        self.checkout_at("v0.10.0")
-        self.assertQuiet(self.start())
+    def break_remote(self, repo=None):
+        self.git(repo or self.repo, "remote", "set-url", "origin", str(self.tmp / "gone.git"))
 
-        # No remote: nothing.
-        bare = self.tmp / "no-remote"
-        hooks = bare / ".claude" / "harness" / "hooks"
-        shutil.copytree(self.hooks_dir, hooks)
-        (bare / ".claude" / "harness" / "profile.yaml").write_text("repo_name: app\ndefault_branch: main\n")
-        self.git(bare, "init", "-q", "-b", "main")
-        self.checkout_at("v0.3.0", repo=bare)
-        alone = subprocess.run([str(hooks / "harness-age")], input="{}", text=True, capture_output=True,
-                               cwd=str(bare), env=self.env)
-        self.assertQuiet(alone)
+    # -- criterion 15 ---------------------------------------------------------------------
 
-        # The hook reads the remote branch as last fetched and never fetches itself.
-        self.checkout_at("v0.4.0")
-        self.publish("v0.5.0")
+    def test_a_clean_checkout_on_its_default_branch_is_fetched_and_fast_forwarded(self):
+        self.publish()
+        self.publish("v0.6.0")
+        before = self.head()
+        self.assertNotEqual(self.git(self.repo, "rev-parse", "origin/main").stdout.strip(), self.remote_head())
+        line = self.one_line(self.start())
+        self.assertEqual(line, "harness: app fast-forwarded 2 commits to origin/main (harness v0.6.0)")
+        self.assertNotEqual(self.head(), before)
+        self.assertEqual(self.head(), self.remote_head())
+        self.assertEqual(self.git(self.repo, "symbolic-ref", "--short", "HEAD").stdout.strip(), "main")
+        self.assertEqual(self.status(self.repo), "")
+        self.assertIn("v0.6.0", (self.repo / ".claude" / "harness.lock").read_text())
+        # Current now: a second start changes nothing and says nothing.
         self.assertQuiet(self.start())
+        self.assertEqual(self.head(), self.remote_head())
+        # One commit: the count is the number of commits it moved.
+        self.publish()
+        self.assertEqual(self.one_line(self.start()),
+                         "harness: app fast-forwarded 1 commits to origin/main (harness v0.6.0)")
+
+    def test_untracked_files_only_still_fast_forward(self):
+        (self.repo / "scratch.txt").write_text("mine\n")
+        self.publish("v0.6.0")
+        line = self.one_line(self.start())
+        self.assertIn("fast-forwarded 1 commits to origin/main", line)
+        self.assertEqual(self.head(), self.remote_head())
+        self.assertEqual((self.repo / "scratch.txt").read_text(), "mine\n")
+
+    def test_it_runs_from_a_subfolder_and_reads_the_folder_of_the_event(self):
+        (self.repo / "sub" / "deeper").mkdir(parents=True)
+        self.publish("v0.6.0")
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        # The event names the session's folder; the process may run somewhere else.
+        line = self.one_line(self.start(folder=self.repo / "sub" / "deeper", cwd=elsewhere))
+        self.assertIn("fast-forwarded 1 commits", line)
+        self.assertEqual(self.head(), self.remote_head())
+        # No usable event: the folder the hook runs in.
+        self.publish()
+        for payload in ("this is not json {", "", "[]", json.dumps({"cwd": str(self.tmp / "missing")})):
+            with self.subTest(payload=payload):
+                self.publish()
+                line = self.one_line(self.start(folder=self.repo / "sub", payload=payload))
+                self.assertIn("fast-forwarded", line)
+                self.assertEqual(self.head(), self.remote_head())
+
+    def test_the_default_branch_is_the_profile_s_then_the_remote_head(self):
+        # The profile names `develop`: a checkout on `main` is then on another branch.
+        self.publish(files={"x.txt": "x\n"}, branch="develop")
+        self.git(self.seed, "reset", "-q", "--hard", "origin/main")
         self.git(self.repo, "fetch", "-q", "origin")
-        self.assertIn("v0.5.0", self.start().stdout)
+        (self.repo / ".claude" / "harness" / "profile.yaml").write_text("repo_name: app\ndefault_branch: develop\n")
+        self.git(self.repo, "commit", "-q", "-am", "chore: develop is the default")
+        before = self.head()
+        line = self.one_line(self.start())
+        self.assertIn("is on main, 1 commits behind origin/develop", line)
+        self.assertEqual(self.head(), before)
+        # No profile key: the remote's HEAD names it.
+        other = self.clone("by-remote-head")
+        (other / ".claude" / "harness" / "profile.yaml").write_text("repo_name: app\n")
+        self.git(other, "commit", "-q", "-am", "chore: no default branch in the profile")
+        self.git(other, "push", "-q", "origin", "main")
+        self.git(self.seed, "pull", "-q", "origin", "main")
+        self.publish("v0.6.0")
+        self.assertEqual(self.git(other, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").stdout.strip(),
+                         "origin/main")
+        self.assertIn("fast-forwarded 1 commits to origin/main", self.one_line(self.start(folder=other)))
 
-        # With no default_branch in the profile, the remote's HEAD names the branch.
-        self.write_profile("repo_name: app\n")
-        self.git(self.repo, "remote", "set-head", "origin", "main")
-        self.assertIn("v0.5.0", self.start().stdout)
+    # -- criterion 16 ---------------------------------------------------------------------
 
-        # Exit 0 on anything else: input that is not JSON, no lock, a lock that is not JSON, no profile.
-        self.assertEqual(self.start(payload="this is not json {").returncode, 0)
-        self.checkout_at("v0.5.0")
-        self.assertQuiet(self.start(payload="this is not json {"))
-        (self.repo / ".claude" / "harness.lock").write_text("not json\n")
+    def test_another_branch_changes_nothing_and_says_the_branch_the_distance_and_both_refs(self):
+        self.git(self.repo, "checkout", "-q", "-b", "feat/parked")
+        self.publish()
+        self.publish("v0.6.0")
+        before = self.head()
+        line = self.one_line(self.start())
+        self.assertEqual(line, "harness: app is on feat/parked, 2 commits behind origin/main; "
+                               "harness v0.5.0, origin/main has v0.6.0; nothing changed")
+        self.assertEqual(self.head(), before)
+        self.assertEqual(self.git(self.repo, "symbolic-ref", "--short", "HEAD").stdout.strip(), "feat/parked")
+        self.assertEqual(self.git(self.repo, "rev-parse", "main").stdout.strip(), before)
+        self.assertIn("v0.5.0", (self.repo / ".claude" / "harness.lock").read_text())
+        # It did fetch: the distance is measured against the remote as it is now.
+        self.assertEqual(self.git(self.repo, "rev-parse", "origin/main").stdout.strip(), self.remote_head())
+
+    def test_a_parked_branch_that_is_not_behind_still_gets_its_line(self):
+        self.git(self.repo, "checkout", "-q", "-b", "feat/level")
+        line = self.one_line(self.start())
+        self.assertEqual(line, "harness: app is on feat/level, 0 commits behind origin/main; "
+                               "harness v0.5.0, origin/main has v0.5.0; nothing changed")
+
+    def test_a_detached_checkout_changes_nothing_and_says_so(self):
+        self.git(self.repo, "checkout", "-q", "--detach", "HEAD")
+        self.publish("v0.6.0")
+        before = self.head()
+        line = self.one_line(self.start())
+        self.assertEqual(line, f"harness: app is detached at {before[:12]}, 1 commits behind origin/main; "
+                               "harness v0.5.0, origin/main has v0.6.0; nothing changed")
+        self.assertEqual(self.head(), before)
+        self.assertNotEqual(self.git(self.repo, "symbolic-ref", "-q", "HEAD", check=False).returncode, 0)
+
+    # -- criterion 17 ---------------------------------------------------------------------
+
+    def test_a_tracked_file_modified_changes_nothing_and_gets_one_line(self):
+        (self.repo / "notes.txt").write_text("edited here\n")
+        # Not behind: nothing to say.
         self.assertQuiet(self.start())
-        (self.repo / ".claude" / "harness.lock").write_bytes(b"\xff\xfe not text")
+        self.publish("v0.6.0", {"other.txt": "o\n"})
+        before = self.head()
+        line = self.one_line(self.start())
+        self.assertEqual(line, "harness: app has tracked changes on main, 1 commits behind origin/main; "
+                               "harness v0.5.0, origin/main has v0.6.0; nothing changed")
+        self.assertEqual(self.head(), before)
+        self.assertEqual((self.repo / "notes.txt").read_text(), "edited here\n")
+        # A staged change counts as a tracked change too.
+        self.git(self.repo, "add", "notes.txt")
+        self.assertIn("has tracked changes on main", self.one_line(self.start()))
+        self.assertEqual(self.head(), before)
+
+    def test_a_failed_fetch_compares_with_the_last_fetched_ref_and_says_so(self):
+        self.publish("v0.6.0")
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.publish("v0.7.0")  # never fetched: the hook cannot see it
+        self.break_remote()
+        last_fetched = self.git(self.repo, "rev-parse", "origin/main").stdout.strip()
+        line = self.one_line(self.start())
+        self.assertEqual(line, "harness: app fast-forwarded 1 commits to origin/main (harness v0.6.0) "
+                               "(the fetch failed: compared with origin/main as last fetched)")
+        self.assertEqual(self.head(), last_fetched)
+        self.assertNotEqual(self.head(), self.remote_head())
+        # Level with the last fetched ref: nothing to say.
         self.assertQuiet(self.start())
-        self.assertEqual(self.start().stderr, "")
+
+    def test_a_failed_fetch_is_said_in_the_line_of_a_parked_checkout(self):
+        self.publish("v0.6.0")
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.publish("v0.7.0")
+        for name, park in (("branch", ("checkout", "-q", "-b", "feat/parked")),
+                           ("tracked change", None)):
+            with self.subTest(case=name):
+                repo = self.clone(f"offline-{name.split()[0]}")
+                self.git(repo, "reset", "-q", "--hard", "HEAD~2")
+                self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD@{1}~1")
+                if park:
+                    self.git(repo, *park)
+                else:
+                    (repo / "notes.txt").write_text("edited\n")
+                self.break_remote(repo)
+                before = self.head(repo)
+                line = self.one_line(self.start(folder=repo))
+                self.assertIn("1 commits behind origin/main; harness v0.5.0, origin/main has v0.6.0; nothing changed "
+                              "(the fetch failed: compared with origin/main as last fetched)", line)
+                self.assertEqual(self.head(repo), before)
+
+    def test_a_fetch_that_does_not_answer_is_cut_at_five_seconds(self):
+        self.publish("v0.6.0")
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.git(self.repo, "remote", "set-url", "origin", "ssh://git.example.invalid/acme/app.git")
+        marker = self.tmp / "transport-started"
+        transport = self.bin_dir / "slow-transport"
+        # No `exec`: the shell keeps the script's path in its command line, so `pgrep` below finds it
+        # when the hook ended git alone and left the transport running.
+        transport.write_text(f"#!/bin/sh\ntouch '{marker}'\nsleep 60\nexit 1\n")
+        transport.chmod(0o755)
+        env = dict(self.env, GIT_SSH_COMMAND=str(transport))
+        started = time.monotonic()
+        proc = self.start(env=env)
+        elapsed = time.monotonic() - started
+        self.assertTrue(marker.exists(), "the fetch was attempted")
+        self.assertGreaterEqual(elapsed, 4.5)
+        self.assertLess(elapsed, 12)
+        line = self.one_line(proc)
+        self.assertIn("fast-forwarded 1 commits to origin/main (harness v0.6.0)", line)
+        self.assertIn("(the fetch failed: compared with origin/main as last fetched)", line)
+        self.assertEqual(self.git(self.repo, "rev-parse", "origin/main").stdout.strip(), self.head())
+        # The transport it started was ended with it.
+        left = subprocess.run(["pgrep", "-f", str(transport)], capture_output=True, text=True)
+        self.assertEqual(left.stdout.strip(), "")
+
+    def test_a_refused_fast_forward_prints_git_s_reason_and_changes_nothing(self):
+        # Diverged: a commit here that the remote does not have.
+        (self.repo / "local.txt").write_text("local\n")
+        self.git(self.repo, "add", "local.txt")
+        self.git(self.repo, "commit", "-q", "-m", "chore: a local commit")
+        self.publish("v0.6.0")
+        before = self.head()
+        line = self.one_line(self.start())
+        self.assertTrue(line.startswith("harness: app was not fast-forwarded to origin/main: "), line)
+        self.assertRegex(line, r"(?i)fast-forward")
+        self.assertIn("1 commits behind, nothing changed", line)
+        self.assertEqual(self.head(), before)
+        self.assertEqual(self.status(self.repo), "")
+
+        # An untracked file the fast-forward would overwrite: git names it, and it stays.
+        other = self.clone("overwrite")
+        (other / "arrives.txt").write_text("mine, untracked\n")
+        self.publish("v0.7.0", {"arrives.txt": "theirs\n"})
+        before = self.head(other)
+        line = self.one_line(self.start(folder=other))
+        self.assertTrue(line.startswith("harness: app was not fast-forwarded to origin/main: "), line)
+        self.assertIn("arrives.txt", line)
+        self.assertEqual(self.head(other), before)
+        self.assertEqual((other / "arrives.txt").read_text(), "mine, untracked\n")
+
+    def test_a_linked_worktree_prints_nothing_and_is_not_touched(self):
+        linked = self.tmp / "linked"
+        self.git(self.repo, "worktree", "add", "-q", "-b", "feat/run", str(linked))
+        self.publish("v0.6.0")
+        before = self.head(linked)
+        fetched = self.git(self.repo, "rev-parse", "origin/main").stdout.strip()
+        self.assertQuiet(self.start(folder=linked))
+        self.assertEqual(self.head(linked), before)
+        # Nothing was fetched either: the linked worktree is the run's.
+        self.assertEqual(self.git(self.repo, "rev-parse", "origin/main").stdout.strip(), fetched)
+        # The main checkout beside it is still kept fresh.
+        self.assertIn("fast-forwarded 1 commits", self.one_line(self.start()))
+
+    # -- criterion 18 ---------------------------------------------------------------------
+
+    def test_a_folder_that_is_not_a_checkout_prints_nothing(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertQuiet(self.start(folder=plain))
+        self.assertEqual(list(plain.iterdir()), [])
+        self.assertQuiet(self.start(folder=self.origin))  # a bare repository is no checkout
+        # A repository with no remote.
+        alone = self.tmp / "alone"
+        alone.mkdir()
+        self.git(alone, "init", "-q", "-b", "main")
+        self.write_tree(alone, {".claude/harness.lock": self.lock("v0.5.0")})
+        self.git(alone, "add", "-A")
+        self.git(alone, "commit", "-q", "-m", "chore: start")
+        self.assertQuiet(self.start(folder=alone))
+        # A repository with a remote and no commit yet.
+        empty = self.tmp / "empty"
+        empty.mkdir()
+        self.git(empty, "init", "-q", "-b", "main")
+        self.git(empty, "remote", "add", "origin", str(self.tmp / "nowhere.git"))
+        self.assertQuiet(self.start(folder=empty))
+
+    def test_a_repository_that_is_not_a_harness_one_is_left_alone(self):
+        origin = self.tmp / "plain-origin.git"
+        self.git(self.tmp, "init", "-q", "--bare", "-b", "main", str(origin))
+        seed = self.tmp / "plain-seed"
+        self.git(self.tmp, "clone", "-q", str(origin), str(seed))
+        self.write_tree(seed, {"README.md": "a project\n"})
+        self.git(seed, "add", "-A")
+        self.git(seed, "commit", "-q", "-m", "chore: start")
+        self.git(seed, "push", "-q", "origin", "HEAD:main")
+        repo = self.tmp / "plain-checkout"
+        self.git(self.tmp, "clone", "-q", str(origin), str(repo))
+        self.write_tree(seed, {"README.md": "a project, changed\n"})
+        self.git(seed, "commit", "-q", "-am", "chore: change")
+        self.git(seed, "push", "-q", "origin", "HEAD:main")
+        before, fetched = self.head(repo), self.git(repo, "rev-parse", "origin/main").stdout.strip()
+        self.assertQuiet(self.start(folder=repo))
+        self.assertEqual(self.head(repo), before)
+        self.assertEqual(self.git(repo, "rev-parse", "origin/main").stdout.strip(), fetched)
+
+        # The core itself has no lock: its own files mark it, and it is kept fresh.
+        self.write_tree(seed, {"bin/harness": ("#!/bin/sh\n", True), "profile.schema.yaml": "variables:\n"})
+        self.git(seed, "add", "-A")
+        self.git(seed, "commit", "-q", "-m", "feat: the tool")
+        self.git(seed, "push", "-q", "origin", "HEAD:main")
+        self.git(repo, "pull", "-q", "origin", "main")
+        self.write_tree(seed, {"README.md": "a project, changed again\n"})
+        self.git(seed, "commit", "-q", "-am", "chore: change again")
+        self.git(seed, "push", "-q", "origin", "HEAD:main")
+        proc = self.start(folder=repo)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout,
+                         "harness: plain-checkout fast-forwarded 1 commits to origin/main (harness none)\n")
+        self.assertEqual(self.head(repo), self.git(origin, "rev-parse", "main").stdout.strip())
+
+    def test_a_checkout_that_gains_its_lock_on_the_remote_is_a_harness_one(self):
+        # No lock in the checkout yet (the sync pull request merged after it was cloned).
+        self.git(self.repo, "rm", "-q", "--cached", ".claude/harness.lock")
         (self.repo / ".claude" / "harness.lock").unlink()
-        self.assertQuiet(self.start())
-        (self.repo / ".claude" / "harness" / "profile.yaml").unlink()
-        self.checkout_at("v0.3.0")
-        self.assertEqual(self.start().returncode, 0)
-        self.assertEqual(sorted(p.name for p in self.hooks_dir.iterdir() if p.is_dir()), [])
+        self.git(self.repo, "commit", "-q", "-m", "chore: no lock here")
+        self.git(self.repo, "checkout", "-q", "-b", "feat/parked")
+        line = self.one_line(self.start())
+        self.assertIn("harness none, origin/main has v0.5.0", line)
 
-        # Wired as a SessionStart hook of the core, through the project directory like the others.
+    def test_it_exits_0_whatever_breaks_and_writes_nothing_beside_itself(self):
+        hooks = self.tmp / "config" / "harness" / "hooks"
+        hooks.mkdir(parents=True)
+        installed = hooks / "checkout-fresh"
+        shutil.copy2(self.HOOK, installed)  # alone: it needs no file beside it
+        self.publish("v0.6.0")
+        event = json.dumps({"hook_event_name": "SessionStart", "cwd": str(self.repo)})
+        proc = subprocess.run([str(installed)], input=event, text=True, capture_output=True, cwd=str(self.tmp),
+                              env=self.env)
+        self.assertIn("fast-forwarded 1 commits", self.one_line(proc))
+        self.assertEqual(sorted(p.name for p in hooks.iterdir()), ["checkout-fresh"])
+        # A lock that is not JSON, one that is not text, a profile that is not text: still one line or none.
+        self.publish("v0.7.0")
+        (self.repo / "scratch").mkdir()
+        for name, data in ((".claude/harness.lock", b"not json\n"), (".claude/harness.lock", b"\xff\xfe not text"),
+                           (".claude/harness/profile.yaml", b"\xff\xfe not text")):
+            with self.subTest(file=name, data=data):
+                (self.repo / name).write_bytes(data)
+                proc = self.start()
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(proc.stderr, "")
+                self.assertLessEqual(len(proc.stdout.splitlines()), 1, proc.stdout)
+        # An error nothing in the hook expects (an event nested past the interpreter's depth): it
+        # fails open, with no traceback.
+        deep = self.start(payload="[" * 200000)
+        self.assertEqual(deep.returncode, 0, deep.stderr[-300:])
+        self.assertEqual(deep.stderr, "")
+        self.assertLessEqual(len(deep.stdout.splitlines()), 1, deep.stdout)
+        # No git on PATH at all.
+        no_git = dict(self.env, PATH=str(self.bin_dir))
+        proc = subprocess.run([sys.executable, str(self.HOOK)], input=event, text=True, capture_output=True,
+                              cwd=str(self.repo), env=no_git)
+        self.assertQuiet(proc)
+
+    def test_it_is_wired_under_session_start_and_ships_executable(self):
         core = json.loads((REPO_ROOT / "settings" / "hooks-core.json").read_text())
-        commands = [h["command"] for e in core["SessionStart"] for h in e["hooks"]]
-        self.assertEqual(commands, ['"$CLAUDE_PROJECT_DIR"/.claude/harness/hooks/harness-age'])
-        listed = subprocess.run(["git", "ls-files", "-s", "hooks/harness-age"], cwd=REPO_ROOT, capture_output=True,
+        self.assertEqual(core["SessionStart"], [{
+            "matcher": "startup|resume",
+            "hooks": [{"type": "command", "command": '"$CLAUDE_PROJECT_DIR"/.claude/harness/hooks/checkout-fresh',
+                       "timeout": 30}],
+        }])
+        listed = subprocess.run(["git", "ls-files", "-s", "hooks/checkout-fresh"], cwd=REPO_ROOT, capture_output=True,
                                 text=True, check=True).stdout.split()
         self.assertEqual(listed[:1], ["100755"])
+        self.assertEqual(subprocess.run(["git", "ls-files", "hooks/harness-age"], cwd=REPO_ROOT, capture_output=True,
+                                        text=True, check=True).stdout, "")
+        # The core names no host: the hook's fetch is capped at 5 s (door 3).
+        source = self.HOOK.read_text()
+        self.assertIn("FETCH_SECONDS = 5\n", source)
+        self.assertNotIn("checkout\", \"-", source)
+        for forbidden in ("\"reset\"", "\"checkout\"", "\"switch\"", "\"pull\"", "\"rebase\"", "\"stash\"", "\"clean\""):
+            self.assertNotIn(forbidden, source, forbidden)
 
 
 if __name__ == "__main__":

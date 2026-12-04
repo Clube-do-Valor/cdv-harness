@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""SessionStart hook, installed per user: a main checkout of a harness repository stays on its
+default branch's last commit, or the session gets one line saying why not (door 3).
+
+It runs in the folder the session starts in, whatever that folder is:
+
+- a folder that is not a git checkout, a linked worktree, a repository with no `origin`, and a
+  repository that is no harness repository (no `.claude/harness.lock` in the checkout or on the
+  remote default branch, and not the core itself): nothing, and nothing is fetched;
+- on the default branch with no tracked change: `git fetch` of that branch (5 s at most), then
+  `git merge --ff-only`, and one line, `harness: <repo> fast-forwarded <n> commits to <ref>`.
+  Untracked files do not count as a change. Already current: nothing. Git refusing the fast-forward:
+  one line with git's reason, nothing changed;
+- on the default branch with a tracked file modified and commits behind: nothing changed, one line;
+- on another branch, or detached: nothing changed, one line with the branch, how many commits behind
+  the default branch it is, and the harness `ref` of both.
+
+A fetch that fails or runs out of time leaves the remote branch as last fetched: the comparison is
+made with it and the line says so. It never checks a branch out and never resets. The default branch
+is the profile's `default_branch`, else the remote's HEAD (`origin/HEAD`), else `main` or `master`.
+Always exits 0, with nothing on stderr: a broken hook must never stop a session. Standard library
+only, and no file beside it is needed.
+"""
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+from pathlib import Path  # noqa: E402
+
+LOCK = ".claude/harness.lock"
+PROFILE = ".claude/harness/profile.yaml"
+CORE_MARKS = ("bin/harness", "profile.schema.yaml")
+REMOTE = "origin"
+FETCH_SECONDS = 5
+GIT_SECONDS = 5
+MERGE_SECONDS = 20
+REASON_LIMIT = 300
+
+
+def git(root, *args, timeout=GIT_SECONDS):
+    """(exit code, stdout, stderr) of a git command in `root`; exit code None when it ran out of
+    time or could not start. The command runs in its own process group, so a transport it started
+    ends with it."""
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    env.setdefault("GIT_SSH_COMMAND", f"ssh -o BatchMode=yes -o ConnectTimeout={FETCH_SECONDS}")
+    try:
+        proc = subprocess.Popen(
+            ["git", "-C", str(root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            text=True, errors="replace", env=env, start_new_session=True,
+        )
+    except OSError as exc:
+        return None, "", str(exc)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        proc.communicate()
+        return None, "", f"no answer in {timeout} s"
+    return proc.returncode, out, err
+
+
+def out_of(root, *args):
+    """The stripped output of a git command, or None when it failed."""
+    code, out, _err = git(root, *args)
+    return out.strip() if code == 0 else None
+
+
+def session_dir(event):
+    """The folder the session starts in: the event's `cwd` when it names one, else this process's."""
+    named = event.get("cwd") if isinstance(event, dict) else None
+    if isinstance(named, str) and named and os.path.isdir(named):
+        return Path(named)
+    return Path(os.getcwd())
+
+
+def main_checkout(folder):
+    """The root of the main checkout `folder` is in, or None: not a checkout, or a linked worktree."""
+    top = out_of(folder, "rev-parse", "--show-toplevel")
+    if not top:
+        return None
+    root = Path(top)
+    git_dir, common = out_of(root, "rev-parse", "--git-dir"), out_of(root, "rev-parse", "--git-common-dir")
+    if not git_dir or not common:
+        return None
+    if (root / git_dir).resolve() != (root / common).resolve():
+        return None
+    return root
+
+
+def profile_value(root, key):
+    """A scalar of the repository profile, "" when it is not there."""
+    try:
+        text = (root / PROFILE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    match = re.search(rf"^{re.escape(key)}:[ ]+(.+?)[ \t]*$", text, flags=re.M)
+    value = re.split(r"\s#", match.group(1), maxsplit=1)[0].strip().strip("\"'") if match else ""
+    return "" if value.lower() == "none" else value
+
+
+def default_branch(root):
+    """The default branch's name, or None when the remote has none this checkout knows."""
+    candidates = [profile_value(root, "default_branch")]
+    head = out_of(root, "symbolic-ref", "--quiet", "--short", f"refs/remotes/{REMOTE}/HEAD")
+    if head and head.startswith(f"{REMOTE}/"):
+        candidates.append(head[len(REMOTE) + 1:])
+    candidates += ["main", "master"]
+    for name in candidates:
+        if name and out_of(root, "rev-parse", "--verify", "--quiet", f"refs/remotes/{REMOTE}/{name}") is not None:
+            return name
+    return None
+
+
+def lock_ref(text):
+    """The `ref` of a lock's text, `none` when it holds none."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "none"
+    ref = data.get("ref") if isinstance(data, dict) else None
+    return ref.strip() if isinstance(ref, str) and ref.strip() else "none"
+
+
+def harness_here(root):
+    """The harness `ref` of the checkout, `none` when it has no lock."""
+    try:
+        return lock_ref((root / LOCK).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return "none"
+
+
+def harness_there(root, base):
+    """The harness `ref` of the remote default branch as fetched, `none` when it has no lock."""
+    code, out, _err = git(root, "show", f"{base}:{LOCK}")
+    return lock_ref(out) if code == 0 else "none"
+
+
+def is_harness_repository(root, base):
+    """True for a repository the harness is vendored in, and for the core itself: the hook leaves
+    every other repository on the machine alone."""
+    if (root / LOCK).is_file() or all((root / mark).is_file() for mark in CORE_MARKS):
+        return True
+    return git(root, "cat-file", "-e", f"{base}:{LOCK}")[0] == 0
+
+
+def one_line(text):
+    """Git's words as one line, cut at REASON_LIMIT."""
+    said = " ".join(text.split())
+    return said if len(said) <= REASON_LIMIT else said[: REASON_LIMIT - 3] + "..."
+
+
+def behind(root, base):
+    count = out_of(root, "rev-list", "--count", f"HEAD..{base}")
+    return int(count) if count and count.isdigit() else None
+
+
+def line_for(folder):
+    """The one line the session gets, or None."""
+    root = main_checkout(folder)
+    if root is None or out_of(root, "remote", "get-url", REMOTE) is None:
+        return None
+    name = default_branch(root)
+    if name is None:
+        return None
+    base = f"{REMOTE}/{name}"
+    if not is_harness_repository(root, base):
+        return None
+    repo = profile_value(root, "repo_name") or root.name
+
+    code, _out, err = git(root, "fetch", "--quiet", REMOTE, f"+refs/heads/{name}:refs/remotes/{REMOTE}/{name}",
+                          timeout=FETCH_SECONDS)
+    stale = "" if code == 0 else f" (the fetch failed: compared with {base} as last fetched)"
+    count = behind(root, base)
+    if count is None:
+        return None
+    here, there = harness_here(root), harness_there(root, base)
+    refs = f"harness {here}, {base} has {there}"
+
+    branch = out_of(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if branch != name:
+        where = f"on {branch}" if branch else f"detached at {out_of(root, 'rev-parse', '--short=12', 'HEAD') or '?'}"
+        return f"harness: {repo} is {where}, {count} commits behind {base}; {refs}; nothing changed{stale}"
+    if count == 0:
+        return None
+    changed = out_of(root, "status", "--porcelain", "--untracked-files=no")
+    if changed is None:
+        return None
+    if changed:
+        return (f"harness: {repo} has tracked changes on {name}, {count} commits behind {base}; {refs}; "
+                f"nothing changed{stale}")
+    before = out_of(root, "rev-parse", "HEAD")
+    code, out, err = git(root, "merge", "--ff-only", "--quiet", base, timeout=MERGE_SECONDS)
+    if code != 0 or out_of(root, "rev-parse", "HEAD") == before:
+        reason = one_line(err or out) or "git gave no reason"
+        return f"harness: {repo} was not fast-forwarded to {base}: {reason}; {count} commits behind, nothing changed{stale}"
+    return f"harness: {repo} fast-forwarded {count} commits to {base} (harness {harness_here(root)}){stale}"
+
+
+def main():
+    try:
+        try:
+            event = json.loads(sys.stdin.read())
+        except (OSError, ValueError):
+            event = None
+        line = line_for(session_dir(event))
+        if line:
+            print(line)
+    except Exception:  # noqa: BLE001 - fail open: never stop a session
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -25,6 +25,7 @@ HOST_KEYS = ["delegate_tool", "restart_tool", "wait_tool", "worktree_tool", "lau
 ALL_HOST_KEYS = "".join(f"{key}: host-{key}\n" for key in HOST_KEYS)
 ROLE_LINES = "role_builder: work sonnet high\naccount_work: provider-work\nmodel_sonnet: sonnet-id\n"
 USER_HOOK_PREFIX ='"${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/harness/hooks/'
+USER_HOOKS = ("card-check", "checkout-fresh")
 
 
 def load_source(name, path):
@@ -251,13 +252,17 @@ class DoctorTest(MachineCase):
     def lines(self, result):
         return [line for line in result.stdout.splitlines() if line.strip()]
 
-    def install_hook(self, config, wired=True, file=True):
-        if file:
-            hook = config / "harness" / "hooks" / "card-check"
-            hook.parent.mkdir(parents=True, exist_ok=True)
-            hook.write_text("#!/bin/sh\n")
-        command = USER_HOOK_PREFIX + "card-check"
-        hooks = {"PostToolUse": [{"matcher": ".*", "hooks": [{"type": "command", "command": command}]}]} if wired else {}
+    def install_hook(self, config, wired=True, file=True, names=USER_HOOKS):
+        """The user hooks `names` in a config dir: their files, and the calls to them in settings.json."""
+        hooks = {}
+        for name in names:
+            if file:
+                hook = config / "harness" / "hooks" / name
+                hook.parent.mkdir(parents=True, exist_ok=True)
+                hook.write_text("#!/bin/sh\n")
+            if wired:
+                event = "SessionStart" if name == "checkout-fresh" else "PostToolUse"
+                hooks[event] = [{"matcher": ".*", "hooks": [{"type": "command", "command": USER_HOOK_PREFIX + name}]}]
         config.mkdir(parents=True, exist_ok=True)
         (config / "settings.json").write_text(json.dumps({"hooks": hooks}))
 
@@ -361,16 +366,28 @@ class DoctorTest(MachineCase):
         result = self.doctor()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         named = [line for line in self.lines(result) if line.startswith("config dir")]
-        self.assertEqual(len(named), 3, result.stdout)
-        # Settings that do not call the hook, a dir with nothing, and a call whose file is missing.
+        self.assertEqual(len(named), 6, result.stdout)
+        # Settings that do not call the hook, a dir with nothing, and a call whose file is missing:
+        # one line per user hook of the core, `checkout-fresh` (door 3) among them.
         for lacking in (second, third, fourth):
-            self.assertTrue(any(str(lacking) + " " in line and "card-check" in line for line in named), lacking)
+            for hook in USER_HOOKS:
+                self.assertTrue(any(str(lacking) + " " in line and f"user hook {hook}:" in line for line in named),
+                                (lacking, hook))
         self.assertFalse(any(str(first) + " " in line for line in named))
         self.install_hook(second)
         self.install_hook(third)
         self.install_hook(fourth)
         result = self.doctor()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # A config dir synced before `checkout-fresh` existed holds `card-check` alone: it is named.
+        self.install_hook(fourth, names=("card-check",))
+        (fourth / "harness" / "hooks" / "checkout-fresh").unlink()
+        result = self.doctor()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        named = [line for line in self.lines(result) if line.startswith("config dir")]
+        self.assertEqual(len(named), 1, result.stdout)
+        self.assertIn(f"config dir {fourth} lacks the user hook checkout-fresh:", named[0])
+        self.assertEqual(load_tool().USER_HOOKS, list(USER_HOOKS))
 
 
 if __name__ == "__main__":

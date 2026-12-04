@@ -58,8 +58,8 @@
       "hooks": [
         {
           "type": "command",
-          "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/harness/hooks/harness-age",
-          "timeout": 10
+          "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/harness/hooks/checkout-fresh",
+          "timeout": 30
         }
       ]
     }

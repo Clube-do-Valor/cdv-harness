@@ -25,7 +25,10 @@ from pathlib import Path
 USER_SKILLS = ["cdv-grilling", "cdv-grill-me", "cdv-research-round", "cdv-notion", "cdv-notion-ticket",
                "cdv-notion-project"]
 # Core hooks that also run at user level, in any folder (door 9): they need no repository profile.
-USER_HOOKS = ["card-check"]
+USER_HOOKS = ["card-check", "checkout-fresh"]
+# User hooks that run at user level only: `sync` in a repository neither vendors their file nor wires
+# their entry, so a checkout whose harness is old still runs the machine's copy.
+USER_ONLY_HOOKS = ["checkout-fresh"]
 THIRD_PARTY_FILE = "third-party.json"
 THIRD_PARTY_RAW = "https://raw.githubusercontent.com"
 LOCK_RELATIVE = ".claude/harness.lock"
@@ -557,7 +560,7 @@ def select_vendored(tree):
             dest = ".claude/rules/core/" + parts[2]
         elif parts[0] == "bin" and len(parts) == 2 and parts[1] != "harness":
             dest = ".claude/harness/bin/" + parts[1]
-        elif parts[0] == "hooks" and len(parts) == 2:
+        elif parts[0] == "hooks" and len(parts) == 2 and parts[1] not in USER_ONLY_HOOKS:
             dest = ".claude/harness/hooks/" + parts[1]
         elif parts[0] == "references" and len(parts) == 2 and path.endswith(".md"):
             dest = ".claude/harness/references/" + parts[1]
@@ -675,6 +678,15 @@ def read_core_hooks(blob):
     except (ValueError, KeyError, TypeError) as exc:
         raise HarnessError(f"{HOOKS_CORE} is invalid: {exc}")
     return found
+
+
+def repo_hooks(core_hooks):
+    """{event: entries} of the core hooks a repository wires: an entry with a command of
+    USER_ONLY_HOOKS stays out, it is wired per user by `sync --user`."""
+    def user_only(entry):
+        return any(h["command"][len(HOOK_COMMAND_PREFIX):] in USER_ONLY_HOOKS for h in entry["hooks"])
+
+    return {event: [entry for entry in entries if not user_only(entry)] for event, entries in core_hooks.items()}
 
 
 def previous_hooks_of(lock):
@@ -895,7 +907,7 @@ def apply_sync(repo, profile, tree, tag, source_label, pr):
         if not tree.has(needed):
             raise HarnessError(f"{tag} has no {needed}")
     blobs = tree.read_many(wanted + ["settings/deny-core.json", "instructions/house.md"])
-    core_hooks = read_core_hooks(tree.read(HOOKS_CORE) if tree.has(HOOKS_CORE) else None)
+    core_hooks = repo_hooks(read_core_hooks(tree.read(HOOKS_CORE) if tree.has(HOOKS_CORE) else None))
     core_env = read_core_env(tree.read(ENV_CORE)) if tree.has(ENV_CORE) else None
 
     vendored = {}

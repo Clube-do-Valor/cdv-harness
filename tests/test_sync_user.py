@@ -158,10 +158,10 @@ def core_hook_files():
 
 
 def user_entries():
-    """The core's card-check entries as the user level writes them (door 3)."""
+    """The core's card-check and checkout-fresh entries as the user level writes them (door 3)."""
     doc = json.loads((REPO_ROOT / "settings" / "hooks-core.json").read_text())
     out = {}
-    for event in ("PostToolUse", "PostToolUseFailure"):
+    for event in ("PostToolUse", "PostToolUseFailure", "SessionStart"):
         entries = json.loads(json.dumps(doc[event]))
         for entry in entries:
             for hook in entry["hooks"]:
@@ -192,7 +192,7 @@ class UserHookTest(HarnessTestCase):
         for name in ("cdv-notion", "cdv-notion-ticket", "cdv-notion-project"):
             self.assertTrue((self.config / "skills" / name / "SKILL.md").is_file(), name)
         hooks = self.config / "harness" / "hooks"
-        self.assertEqual(sorted(p.name for p in hooks.iterdir()), ["card-check", "harness_hook.py"])
+        self.assertEqual(sorted(p.name for p in hooks.iterdir()), ["card-check", "checkout-fresh", "harness_hook.py"])
         self.assertTrue(os.access(hooks / "card-check", os.X_OK))
         expected = user_entries()
         self.assertEqual(self.settings(), {"hooks": expected})
@@ -204,6 +204,46 @@ class UserHookTest(HarnessTestCase):
         self.assertEqual(lock["hooks_by_event"], expected)
         self.assertIn("harness/hooks", lock["paths"])
         self.assertIn("harness/hooks/card-check", lock["files"])
+
+    def test_user_sync_installs_checkout_fresh_in_the_config_dir(self):
+        # Criterion 19: the hook's file, executable, and its SessionStart entry through the config dir.
+        other = self.tmp / "claude-second"
+        for config, extra in ((self.config, ()), (other, ("--config-dir", str(other)))):
+            with self.subTest(config=config.name):
+                result = self.sync_user("v0.1.0", *extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                hook = config / "harness" / "hooks" / "checkout-fresh"
+                self.assertEqual(hook.read_text(), (REPO_ROOT / "hooks" / "checkout-fresh").read_text())
+                self.assertTrue(os.access(hook, os.X_OK))
+                settings = json.loads((config / "settings.json").read_text())
+                self.assertEqual(settings["hooks"]["SessionStart"], [{
+                    "matcher": "startup|resume",
+                    "hooks": [{"type": "command", "command": USER_PREFIX + "checkout-fresh", "timeout": 30}],
+                }])
+                lock = json.loads((config / "harness-user.lock").read_text())
+                self.assertEqual(lock["hooks_by_event"]["SessionStart"], settings["hooks"]["SessionStart"])
+                self.assertIn("harness/hooks/checkout-fresh", lock["files"])
+                self.assertIn("checkout-fresh", result.stdout)
+        self.assertIn("checkout-fresh", load_tool().USER_HOOKS)
+        self.assertIn("checkout-fresh", load_tool().USER_ONLY_HOOKS)
+
+    def test_a_config_dir_synced_before_checkout_fresh_gains_it_and_keeps_its_own_session_hook(self):
+        doc = json.loads((REPO_ROOT / "settings" / "hooks-core.json").read_text())
+        before = {event: entries for event, entries in doc.items() if event != "SessionStart"}
+        core = self.make_core(name="older", extra={**USER_EXTRA, **core_hook_files(),
+                                                   "settings/hooks-core.json": json.dumps(before, indent=2) + "\n"})
+        self.commit_core(core, {"settings/hooks-core.json": json.dumps(doc, indent=2) + "\n"},
+                         message="feat: checkout-fresh", tag="v0.2.0")
+        own = {"matcher": "startup", "hooks": [{"type": "command", "command": "own-session-hook"}]}
+        self.write_settings({"hooks": {"SessionStart": [own]}})
+        first = self.harness("sync", "--user", "v0.1.0", "--from", str(core))
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.settings()["hooks"]["SessionStart"], [own])
+        self.assertFalse((self.config / "harness" / "hooks" / "checkout-fresh").exists())
+        second = self.harness("sync", "--user", "v0.2.0", "--from", str(core))
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(self.settings()["hooks"]["SessionStart"], [own, *user_entries()["SessionStart"]])
+        self.assertTrue(os.access(self.config / "harness" / "hooks" / "checkout-fresh", os.X_OK))
 
     def test_user_settings_keep_other_keys_and_entries(self):
         original = {"permissions": {"allow": ["Bash(ls:*)"], "deny": ["Read(.env)"]}, "model": "opus",

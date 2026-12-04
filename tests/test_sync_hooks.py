@@ -13,8 +13,11 @@ OWN_POST_HOOK = {"matcher": "Edit", "hooks": [{"type": "command", "command": "./
 CARD_CHECK = f"{PROJECT_DIR_PREFIX}card-check"
 POST_MATCHER = "^(Bash|mcp__.+__notion-(update-page|create-pages))$"
 POST_EVENTS = ["PostToolUse", "PostToolUseFailure"]
-# The events past PreToolUse the core wires, all recorded under the lock's `hooks_by_event`.
-BY_EVENT = [*POST_EVENTS, "SessionStart"]
+# The events past PreToolUse a repository wires, recorded under the lock's `hooks_by_event`. The
+# core's SessionStart entry (`checkout-fresh`) is wired per user only, never in a repository.
+BY_EVENT = [*POST_EVENTS]
+SESSION_MATCHER = "startup|resume"
+OWN_SESSION_HOOK = {"matcher": "startup", "hooks": [{"type": "command", "command": "./scripts/on-start.sh"}]}
 
 
 def real_hooks_core():
@@ -260,7 +263,7 @@ class SyncHooksTest(HarnessTestCase):
         entry = {"type": "command", "command": CARD_CHECK, "timeout": 30}
         self.assertEqual(doc["PostToolUse"], [{"matcher": POST_MATCHER, "hooks": [entry]}])
         self.assertEqual(doc["PostToolUseFailure"], [{"matcher": "Bash", "hooks": [entry]}])
-        self.assertEqual(sorted(doc), sorted(["PreToolUse", *BY_EVENT]))
+        self.assertEqual(sorted(doc), sorted(["PreToolUse", *BY_EVENT, "SessionStart"]))
         listed = subprocess.run(["git", "ls-files", "-s", "hooks/card-check"], cwd=REPO_ROOT, capture_output=True,
                                 text=True, check=True).stdout.split()
         self.assertEqual(listed[:1], ["100755"])
@@ -278,9 +281,8 @@ class SyncHooksTest(HarnessTestCase):
         self.assertEqual(hooks["PreToolUse"], [OWN_BASH_HOOK, *doc["PreToolUse"]])
         self.assertEqual(hooks["PostToolUse"], [OWN_POST_HOOK, *doc["PostToolUse"]])
         self.assertEqual(hooks["PostToolUseFailure"], doc["PostToolUseFailure"])
-        self.assertEqual(hooks["SessionStart"], doc["SessionStart"])
+        self.assertNotIn("SessionStart", hooks)
         self.assertTrue(is_executable(repo / ".claude/harness/hooks/card-check"))
-        self.assertTrue(is_executable(repo / ".claude/harness/hooks/harness-age"))
         self.commit_all(repo)
         self.assertIn("already at v0.2.0", self.sync(repo, core, "v0.2.0").stdout)
         self.sync(repo, core, "v0.2.1")
@@ -300,7 +302,74 @@ class SyncHooksTest(HarnessTestCase):
         self.assertNotIn("PostToolUseFailure", hooks)
         self.assertEqual(hooks["PostToolUse"], [OWN_POST_HOOK, *smaller["PostToolUse"]])
         self.assertEqual(self.read_lock(repo)["hooks_by_event"],
-                         {"PostToolUse": smaller["PostToolUse"], "PostToolUseFailure": [], "SessionStart": smaller["SessionStart"]})
+                         {"PostToolUse": smaller["PostToolUse"], "PostToolUseFailure": []})
+
+    # Criterion 19 and door 3: `checkout-fresh` is the machine's, `harness-age` leaves the repository.
+
+    def session_entry(self, name):
+        return {"matcher": SESSION_MATCHER,
+                "hooks": [{"type": "command", "command": f"{PROJECT_DIR_PREFIX}{name}", "timeout": 10}]}
+
+    def test_sync_removes_harness_age_from_the_settings_and_the_hooks_directory(self):
+        core = self.make_core()
+        age = self.session_entry("harness-age")
+        older = {**real_hooks_core(), "SessionStart": [age]}
+        files = {"hooks/harness-age": ("#!/bin/sh\nexit 0\n", True),
+                 "settings/hooks-core.json": json.dumps(older, indent=2) + "\n"}
+        self.commit_core(core, {**hook_files(), **files}, message="feat: the release before", tag="v0.5.0")
+        self.commit_core(core, {"settings/hooks-core.json": json.dumps(real_hooks_core(), indent=2) + "\n"},
+                         remove=["hooks/harness-age"], message="feat!: checkout-fresh", tag="v0.6.0")
+        repo = self.consumer_with_own_hooks()
+        own = self.settings(repo)
+        own["hooks"]["SessionStart"] = [OWN_SESSION_HOOK]
+        (repo / ".claude/settings.json").write_text(json.dumps(own, indent=2) + "\n")
+        self.sync(repo, core, "v0.5.0")
+        self.assertEqual(self.settings(repo)["hooks"]["SessionStart"], [OWN_SESSION_HOOK, age])
+        self.assertTrue(is_executable(repo / ".claude/harness/hooks/harness-age"))
+        self.assertEqual(self.read_lock(repo)["hooks_by_event"]["SessionStart"], [age])
+        self.commit_all(repo)
+
+        result = self.sync(repo, core, "v0.6.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hooks = self.settings(repo)["hooks"]
+        self.assertEqual(hooks["SessionStart"], [OWN_SESSION_HOOK])
+        self.assertNotIn("harness-age", (repo / ".claude/settings.json").read_text())
+        self.assertFalse((repo / ".claude/harness/hooks/harness-age").exists())
+        lock = self.read_lock(repo)
+        self.assertNotIn("SessionStart", lock["hooks_by_event"])
+        self.assertNotIn(".claude/harness/hooks/harness-age", lock["files"])
+        self.assertEqual(hooks["PreToolUse"], [OWN_BASH_HOOK, *real_hooks_core()["PreToolUse"]])
+        self.assertTrue(is_executable(repo / ".claude/harness/hooks/card-check"))
+        staged = self.git(repo, "status", "--porcelain").stdout
+        self.assertIn("D  .claude/harness/hooks/harness-age", staged)
+        verified = self.verify(repo)
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+        # With no session hook of its own, the repository keeps no SessionStart key at all.
+        bare = self.make_consumer(name="bare")
+        self.sync(bare, core, "v0.5.0")
+        self.assertEqual(self.settings(bare)["hooks"]["SessionStart"], [age])
+        self.commit_all(bare)
+        self.sync(bare, core, "v0.6.0")
+        self.assertNotIn("SessionStart", self.settings(bare)["hooks"])
+        self.assertFalse((bare / ".claude/harness/hooks/harness-age").exists())
+
+    def test_sync_in_a_repository_neither_vendors_nor_wires_checkout_fresh(self):
+        doc = real_hooks_core()
+        fresh = [h["command"] for e in doc["SessionStart"] for h in e["hooks"]]
+        self.assertEqual(fresh, [f"{PROJECT_DIR_PREFIX}checkout-fresh"])
+        self.assertFalse((REPO_ROOT / "hooks" / "harness-age").exists())
+        core = self.make_core()
+        self.add_doc(core, "v0.2.0", doc)
+        repo = self.make_consumer()
+        self.sync(repo, core, "v0.2.0")
+        self.assertNotIn("checkout-fresh", (repo / ".claude/settings.json").read_text())
+        vendored = sorted(p.name for p in (repo / ".claude/harness/hooks").iterdir())
+        self.assertEqual(vendored, sorted(n for n in (p.split("/")[1] for p in hook_files()) if n != "checkout-fresh"))
+        self.assertIn("card-check", vendored)
+        lock = self.read_lock(repo)
+        self.assertNotIn(".claude/harness/hooks/checkout-fresh", lock["files"])
+        self.assertNotIn("checkout-fresh", json.dumps(lock))
 
     def test_an_entry_outside_the_shape_under_a_new_event_exits_1_and_writes_nothing(self):
         bad_entries = {
