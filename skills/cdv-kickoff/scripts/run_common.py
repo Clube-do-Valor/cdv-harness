@@ -316,6 +316,35 @@ def state_dir():
     return root / "cdv-harness"
 
 
+# -- the after-PR path ------------------------------------------------------------------------
+#
+# `cdv-rollout/scripts/after_pr.py` keeps what it has done in `after-pr.json` of the run's work
+# folder: `merged` (the merge commit), `tag`, `card` (the run's card, `none` when it has none),
+# `owed` (the card moment the last event owes: `merged` or `deployed`), `written` (the moments the
+# card was seen to hold) and `skipped` (a moment left unwritten, with the reason given). The status
+# page reads `owed` from it.
+
+AFTER_PR_FILE = "after-pr.json"
+CARD_MOMENTS = ("merged", "deployed")
+
+
+def after_pr_state(folder):
+    """What the after-PR path has done in this run; {} when it has not run, or its file is not JSON."""
+    import json  # noqa: PLC0415 - only this reader needs it
+
+    try:
+        data = json.loads((Path(folder) / AFTER_PR_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def card_owed(folder):
+    """The card moment the run's last merge or deploy still owes (`merged`, `deployed`), or ""."""
+    owed = after_pr_state(folder).get("owed")
+    return owed if owed in CARD_MOMENTS else ""
+
+
 # -- the away flag (door 4) ------------------------------------------------------------------
 #
 # One file, `<state dir>/away`, holding one ISO 8601 UTC expiry line (`2026-12-01T08:00:00Z`);

@@ -23,7 +23,9 @@ for a `RUN-<slug>.yaml` at the root). Every command that changes a stage also re
 status page (door 3): `runs.json` and `runs.html` in `$XDG_STATE_HOME/cdv-harness/` (default
 `~/.local/state/cdv-harness/`), one row per run of every repository, with its stage, child, since,
 what it waits on the developer for (`--waiting`, empty when nothing) and its last line (`--line`,
-default the command's own line). A run whose chain is complete keeps its row with `stage: done`.
+default the command's own line). A run whose merge or deploy ended without its card moment
+(`after_pr.py run` exited `4`) shows `waiting: card` until the card holds it. A run whose chain is
+complete keeps its row with `stage: done`.
 Writers take a lock and replace the files whole, so two runs writing at once both keep their row.
 Exit 0 ok, 2 an unknown stage or no valid run profile, 3 refused.
 """
@@ -46,6 +48,7 @@ from run_common import (  # noqa: E402
     PARALLEL_STAGES,
     REFUSED,
     ScriptError,
+    card_owed,
     find_run_profile,
     load_run_profile,
     repo_profile,
@@ -193,6 +196,10 @@ class Run:
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self.path)
+        self.refresh(message)
+
+    def refresh(self, message):
+        """Rewrite the run's row of the status page; no stage changes (the after-PR path calls it)."""
         try:
             write_page(self.page_row(message))
         except OSError as error:  # the page is a view of status.json: never a reason to stop the run
@@ -214,7 +221,8 @@ class Run:
             "stage": stage,
             "child": "+".join(self.stages[s].get("child") or "-" for s in running) if running else "",
             "since": since,
-            "waiting": self.waiting,
+            # a merge or a deploy whose card moment is not written yet shows as `waiting: card`
+            "waiting": self.waiting or ("card" if card_owed(self.path.parent) else ""),
             "last_line": self.line or message,
             "updated": now(),
         }

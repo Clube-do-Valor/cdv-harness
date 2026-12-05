@@ -5,6 +5,7 @@ offers for the run's own worktree."""
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -532,3 +533,183 @@ class AfterPrTest(AfterPrCase):
         assert_sentence(self, ROLLOUT_SKILL, r"after the merge", r"offer", r"run's own worktree",
                         r"`harness worktrees", r"--worktree")
         assert_sentence(self, ROLLOUT_SKILL, r"`--remove`", r"developer's yes")
+
+
+# -- the card on the merge path (criteria 30, 31, 34 of the usage review release) -----------------
+
+# A fake `card_contract.py`: `check <card> --moment <m>` exits 0 once $FAKE_CARD lists that moment,
+# else prints the finding and exits 1. Every call is appended to $FAKE_LOG.
+FAKE_CHECK = """import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write("card_contract " + " ".join(args) + "\\n")
+moment = args[args.index("--moment") + 1]
+if moment in json.load(open(os.environ["FAKE_CARD"])):
+    sys.exit(0)
+print("moment: the status is 'Code Review', before the " + moment + " moment. Run the moment on " + args[1])
+sys.exit(1)
+"""
+CARD = "APP-7"
+
+
+class AfterPrCardTest(AfterPrCase):
+    """`after_pr.py` run from a copy of the skills tree whose card checker is the fake above, in a
+    repository that keeps Notion cards: nothing reaches Notion."""
+
+    def setUp(self):
+        super().setUp()
+        tree = self.tmp / "skills"
+        for skill in ("cdv-rollout", "cdv-kickoff", "cdv-finalize"):
+            shutil.copytree(REPO_ROOT / "skills" / skill / "scripts", tree / skill / "scripts")
+        fake = tree / "cdv-notion-ticket" / "scripts" / "card_contract.py"
+        fake.parent.mkdir(parents=True)
+        fake.write_text(FAKE_CHECK)
+        self.script = tree / "cdv-rollout" / "scripts" / "after_pr.py"
+        self.card = self.tmp / "card.json"
+        self.card.write_text("[]")
+        self.page = self.tmp / "state" / "cdv-harness" / "runs.json"
+
+    def run_it(self, repo, *extra, after="merge-and-deploy"):
+        run_file = self.write_run(repo, run_profile(after))
+        argv = [sys.executable, str(self.script), "run", "--root", str(repo), "--pr", "5", "--branch", "feat/invoice-export",
+                "--timeout", "5", "--interval", "0.2", "--run", str(run_file), *extra]
+        env = dict(self.env, FAKE_LOG=str(self.log), FAKE_PR_STATE=str(self.state), FAKE_CARD=str(self.card),
+                   XDG_STATE_HOME=str(self.tmp / "state"))
+        return subprocess.run(argv, cwd=str(repo), env=env, capture_output=True, text=True, timeout=120)
+
+    def last(self, proc):
+        return proc.stdout.strip().splitlines()[-1]
+
+    def waiting(self):
+        return json.loads(self.page.read_text())["runs"][0]["waiting"]
+
+    def count(self, prefix):
+        return len([c for c in self.calls() if c.startswith(prefix)])
+
+    def test_a_merge_owes_the_merged_moment_and_exits_4_until_the_check_passes(self):
+        repo = self.app("bb", ticket_system="notion", rollout_tag_pattern="vX.Y.Z")
+        head = self.git(repo, "rev-parse", "HEAD").stdout.strip()
+
+        # The call that merges names the moment and exits 4; the status page shows `waiting: card`.
+        proc = self.run_it(repo, "--card", CARD, after="merge-when-green")
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(self.remote_main(), head)
+        self.assertRegex(self.last(proc), rf"^next: card - #5 is merged: run the merged or deployed moment of "
+                                          rf"cdv-notion-ticket \(merged\) on {CARD}, then run `after_pr\.py run` again")
+        self.assertIn(f"card_contract.py check {CARD} --moment merged", self.last(proc))
+        self.assertEqual(self.waiting(), "card")
+
+        # The card not written yet: exit 4 again with the check's finding, and nothing is merged twice.
+        proc = self.run_it(repo, after="merge-when-green")  # the card is kept from the first call
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertIn("card: moment: the status is 'Code Review'", proc.stdout)
+        self.assertRegex(self.last(proc), r"^next: card - .*\(merged\)")
+        self.assertEqual(self.count("bb pr merge"), 1)
+        self.assertEqual(self.count("bb pipelines"), 1)
+        self.assertEqual(self.count(f"card_contract check {CARD} --moment merged"), 1)
+        self.assertEqual(self.waiting(), "card")
+
+        # The moment written: the check exits 0, the run goes on to its end and waits for nothing.
+        self.card.write_text('["merged"]')
+        proc = self.run_it(repo, after="merge-when-green")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"card: {CARD} holds the merged moment", proc.stdout)
+        self.assertRegex(self.last(proc), r"^next: stop - merged #5")
+        self.assertEqual(self.count("bb pr merge"), 1)
+        self.assertEqual(self.waiting(), "")
+        self.assertEqual(self.remote_tags(), ["v1.4.2"])
+
+    def test_a_deploy_owes_the_deployed_moment_and_exits_4_until_the_check_passes(self):
+        repo = self.app("bb", ticket_system="notion", rollout_tag_pattern="vX.Y.Z", rollout_tag_bump="conventional")
+
+        # Merged: the tag waits for the merged moment.
+        proc = self.run_it(repo, "--card", CARD)
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(self.remote_tags(), ["v1.4.2"])
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(self.remote_tags(), ["v1.4.2"])
+
+        # The merged moment written: the tag is pushed, and that call names the deployed moment and exits 4.
+        self.card.write_text('["merged"]')
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(sorted(self.remote_tags()), ["v1.4.2", "v1.5.0"])
+        self.assertRegex(self.last(proc), rf"^next: card - v1\.5\.0 is pushed; when the deploy it starts has ended: run the "
+                                          rf"merged or deployed moment of cdv-notion-ticket \(deployed\) on {CARD}")
+        self.assertNotIn("production steps", proc.stdout)
+        self.assertEqual(self.waiting(), "card")  # the deploy ended without the card moment
+
+        # Not written yet: exit 4, no second tag, no production step.
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertRegex(self.last(proc), r"^next: card - .*\(deployed\)")
+        self.assertEqual(self.count("push refs/tags/"), 1)
+        self.assertEqual(self.count(f"card_contract check {CARD} --moment deployed"), 1)
+
+        # Written: the production steps follow, and the page waits for nothing.
+        self.card.write_text('["merged", "deployed"]')
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"card: {CARD} holds the deployed moment", proc.stdout)
+        self.assertRegex(self.last(proc), r"^next: the production steps of `?cdv-rollout`?")
+        self.assertEqual(self.count("push refs/tags/"), 1)
+        self.assertEqual(self.count("bb pr merge"), 1)
+        self.assertEqual(self.waiting(), "")
+
+    def test_a_run_with_no_card_owes_no_moment(self):
+        # The repository keeps Notion cards and the run names none: exit 2 before anything is merged.
+        repo = self.app("bb", ticket_system="notion", rollout_tag_pattern="vX.Y.Z")
+        before = self.remote_main()
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+        self.assertIn("--card", proc.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.remote_main(), before)
+
+        # `--card none`: the pull request was opened without a card; merge and tag in one call, no check.
+        proc = self.run_it(repo, "--card", "none")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(sorted(self.remote_tags()), ["v1.4.2", "v1.5.0"])
+        self.assertRegex(self.last(proc), r"^next: the production steps")
+        self.assertEqual(self.count("card_contract"), 0)
+        self.assertFalse(self.page.exists())
+
+        # A repository whose tickets are not Notion cards: no `--card` is asked and nothing is checked.
+        repo = self.app("bb", name="app-other", rollout_tag_pattern="vX.Y.Z")
+        self.log.write_text("")
+        proc = self.run_it(repo, "--card", CARD)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(self.count("card_contract"), 0)
+
+    def test_card_skip_goes_on_with_its_reason_and_another_pull_request_starts_again(self):
+        repo = self.app("bb", ticket_system="notion", rollout_tag_pattern="vX.Y.Z")
+        self.assertEqual(self.run_it(repo, "--card", CARD, after="merge-when-green").returncode, 4)
+        proc = self.run_it(repo, "--card-skip", "the status waits for web #7", after="merge-when-green")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn(f"card: the merged moment of {CARD} is left unwritten: the status waits for web #7", proc.stdout)
+        self.assertEqual(self.count("card_contract"), 0)
+        self.assertEqual(self.waiting(), "")
+        kept = json.loads((repo / ".specs" / "features" / "invoice-export" / "after-pr.json").read_text())
+        self.assertEqual(kept["skipped"], {"merged": "the status waits for web #7"})
+
+        # What is kept is of pull request #5: a file left by another pull request is not this one's merge.
+        (repo / ".specs" / "features" / "invoice-export" / "after-pr.json").write_text(json.dumps(dict(kept, pr=4)))
+        proc = self.run_it(repo, "--card", CARD, after="merge-when-green")
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(self.count("bb pr merge"), 2)
+
+        # A check that cannot run (no checker installed) is not a clean card.
+        other = self.app("bb", name="app-broken", ticket_system="notion")
+        self.assertEqual(self.run_it(other, "--card", CARD, after="merge-when-green").returncode, 4)
+        (self.script.parents[2] / "cdv-notion-ticket" / "scripts" / "card_contract.py").unlink()
+        proc = self.run_it(other, after="merge-when-green")
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertRegex(self.last(proc), r"^next: card - ")
+
+    def test_the_skills_send_the_run_from_exit_4_to_the_card_moment(self):
+        assert_sentence(self, ROLLOUT_SKILL, r"exit `4`", r"merged or deployed moment of `cdv-notion-ticket`",
+                        r"`after_pr\.py run` again", r"`card_contract\.py check <card> --moment <moment>` exits `0`")
+        assert_sentence(self, ROLLOUT_SKILL, r"`--card <key or url>`", r"`--card none`", r"exits `2`", r"before it merges")
+        assert_sentence(self, ROLLOUT_SKILL, r"`--card-skip <reason>`", r"only when", r"another repository", r"final report")
+        assert_sentence(self, KICKOFF_SKILL, r"`waiting: card`", r"merge or (a )?deploy", r"`after_pr\.py run`", r"exit(s|ed) `4`")

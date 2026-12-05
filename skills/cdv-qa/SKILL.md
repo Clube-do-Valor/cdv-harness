@@ -29,6 +29,7 @@ plan), found from the run profile; `--dir <folder>` names another one.
 | --- | --- | --- |
 | `qa_report.py add --what <text> --expected <text> --result pass\|fail --screenshot <path>` | records one step | `0`, `2` a field missing or bad, naming it |
 | `qa_report.py render` | the Markdown list of the steps, one line each, with its image link | `0`, `2` no work folder |
+| `qa_report.py upload` | sends the screenshot of each passed step to Notion (`notion upload`), in step order, and prints the `**Telas:**` block of the card, each image with its step as caption, then one line per screenshot that was not uploaded | `0` also when an upload failed, `2` no work folder |
 | `qa_manifest.py add --system <s> --type <t> --id <id> [--name <name>]`, `done ...`, `pending` | the external records of the run and which are still to delete | `0`, `2` a field missing, naming it |
 | `qa_gallery.py show [--screen-changed yes\|no]`, `answer --fine\|--problem <text>`, `ready` | the screenshot gallery (`gallery.html`) and the one answer the run waits for before the pull request; the orchestrator runs it after the QA (cdv-kickoff Step 6) | `show`: `0` stop and show it, `3` no stop (no screen changed, or away); `answer`: `0` fine, `1` a problem to fix and re-shoot; `ready`: `0`, `3` still waiting; `2` bad input |
 
@@ -108,3 +109,12 @@ Put the output of `qa_report.py render` in the final report of the run, unedited
 
 The orchestrator copies the list into the pull request description; the screenshots stay in the
 work folder, which is never committed.
+
+## Step 6 - The screenshots on the card
+
+When the `qa` stage ends and the run has a Notion card, run `qa_report.py upload`: it uploads each screenshot of a passed step with `notion upload`, in step order, and prints the `**Telas:**` block, each image with the step's text as its caption.
+
+- Hand the block to `cdv-notion-ticket` (its screenshots write) at once: Notion keeps an upload for one hour, and a block placed later shows nothing.
+- A failed step's screenshot is not uploaded: the card shows what works, and the failed step is in the final report.
+- If an upload fails, the block lists the screenshot's file name and the failure in place of the image, the command still exits `0`, and the run goes on.
+- In a run, the orchestrator does this step after the gallery is answered (`cdv-kickoff` Step 6), so a screenshot shot again after a fix is the one the card gets; with no card (`profile.ticket_system` `none`, or a pull request opened without one) the step is skipped.

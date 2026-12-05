@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """card_contract.py - hold a Notion card to the card contract (references/card-contract.md).
 
-  card_contract.py check <ref> [--body-replaced] [--json]
+  card_contract.py check <ref> [--body-replaced] [--json] [--moment merged|deployed]
   card_contract.py accept-request <ref>
   card_contract.py skeleton task|task-small|form-closing|project
 
@@ -11,6 +11,10 @@ moment its status puts it in, and prints one line per rule it breaks:
 `<rule>: <what is wrong>. <what to write>`. Nothing is printed for a clean card, a page that is not
 a card, a card created before the pattern's start day or a card of someone else, unless
 `--body-replaced` says the write just replaced its whole body.
+
+`--moment merged` (or `deployed`) is what a run's after-PR path asks after its merge or its deploy:
+it adds the finding `moment` while the card's status is before that moment, whoever the card
+belongs to and whenever it was created, and for a page that is not a task card or a form ticket.
 
 A task card has two layouts, told apart by the day it was created. One created on or after `since`
 opens on `## Resumo` and keeps `## Pedido` and `## Entrega` inside the toggle `Para o agente`. One
@@ -1234,6 +1238,21 @@ def say_not_whole(card):
           "pinned or compared", file=sys.stderr)
 
 
+def moment_rule(card, ref, moment):
+    """The finding of `--moment`: the card of a run that merged or deployed is not at that moment yet.
+    Whose card it is and when it was created do not matter: the run delivered it."""
+    found = Findings()
+    if card is None or card.kind not in ("task", "form"):
+        found.add("moment", f"{ref} is not a task card or a form ticket",
+                  "Pass the card the pull request's ticket section links")
+    elif rank_of(card) < RANKS[moment]:
+        status = prop(card.page, card.names["tasks"]["properties"]["status"]) or "empty"
+        found.add("moment", f"the status is '{status}', before the {moment} moment",
+                  f"Run the merged or deployed moment of cdv-notion-ticket on {ref}, which sets the status "
+                  f"'{card.names['status'][moment]}'")
+    return found.items
+
+
 def cmd_check(args):
     card = load_card(args.ref)
     if args.page_id and card is not None and card.id:
@@ -1247,6 +1266,8 @@ def cmd_check(args):
         if not card.whole:
             say_not_whole(card)
         items = judge(card)
+    if args.moment:
+        items = moment_rule(card, args.ref, args.moment) + items
     if args.json:
         kept = lines_of(items)
         print(json.dumps(items[: len([k for k in kept if not k.startswith("more: ")])], ensure_ascii=False, indent=2))
@@ -1290,6 +1311,8 @@ def build_parser():
     check.add_argument("ref")
     check.add_argument("--body-replaced", action="store_true", help="the write replaced the whole body")
     check.add_argument("--json", action="store_true", help="the findings as a list of {rule, message, fix}")
+    check.add_argument("--moment", choices=("merged", "deployed"),
+                       help="also report a card whose status is before that moment (the after-PR path of a run)")
     # for the card-check hook: the first line is the id and the key of the page read, so one page named
     # by its key, its url and its id is one page; and a page the call replaced, whichever page is read
     check.add_argument("--page-id", action="store_true", help=argparse.SUPPRESS)

@@ -64,11 +64,20 @@ When a pull request is opened for the card, add it to the `**PRs:**` line as `<r
 
 ### 4. Merged or deployed - merged or deployed
 
-When the developer says the pull request merged or deployed, rewrite `**O que muda:**` as 1 to 3 items of what changed (what changed for who asked; `Fora do código:` for what depends on someone outside the code) and set the status of that event.
+When the developer says the pull request merged or deployed, or a run's `after_pr.py run` exits `4` naming this moment, rewrite `**O que muda:**` as 1 to 3 items of what changed (what changed for who asked; `Fora do código:` for what depends on someone outside the code) and set the status of that event.
 
+- In a run, `card_contract.py check <card> --moment merged` (or `deployed`) is what lets the run go on: it reports the finding `moment` while the status is before that moment.
 - The items are rewritten in place with `--edit`: the card gains no `## Fechamento`, which the check reports on a card of this layout.
 - A card created before the contract's `since` is closed in its own layout: `## Fechamento` with 1 to 3 items, filled with `--edit` when the card already holds the heading, appended only when the card has none.
 - A manual production step is recorded as one comment on the card (what ran, when, by whom, the result) with `notion comments add <card> --body '<text>'`, and never as a change to the body. The comment stays open: the API cannot read a resolved one.
+
+### The QA screenshots - no status
+
+When the `qa` stage of a run ends, place the block that `qa_report.py upload` (in `cdv-qa/scripts/`) printed under `**Telas:**` in `## Resumo`: the screenshots of the passed steps in step order, each alone on its line with the step's text as its caption.
+
+- Replace the `**Telas:**` line and what stands under it, up to the toggle `Para o agente`, with the block as it was printed (also kept as `qa-telas.md` in the run's work folder), through `--edit`, within the hour of the upload; the client places each file and names one it could not place (exit `4`).
+- A line `- <file name>: envio falhou - <the failure>` of the block stays on the card as it is: it says which screenshot is missing and why, and the run goes on.
+- This write sets no status and changes no other zone; on a card created before the contract's `since`, which has no `**Telas:**`, nothing is written.
 
 ### 5. Validated by who asked - done
 

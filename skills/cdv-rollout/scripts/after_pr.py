@@ -3,6 +3,7 @@
 
     after_pr.py run --pr <N> --branch <branch> [--run <run profile>] [--root <repo>]
                     [--strategy merge_commit|squash|fast_forward] [--timeout <s>] [--interval <s>]
+                    [--card <key or url>|none] [--card-skip <reason>]
     after_pr.py next-tag [--ref <commit>] [--pattern <shape>] [--bump <kind>] [--root <repo>]
 
 `run` reads `after_pr` of the run profile (absent, or a plan a judge approved: `stop`) and the
@@ -17,11 +18,25 @@ repository profile (`pr_cli`, `default_branch`, `rollout_tag_pattern`, `rollout_
   range with a breaking change (a major bump) also stops at the merge, no tag pushed: a major is
   the developer's decision.
 
+The card. Where `ticket_system` is `notion`, the run names its card with `--card` on the first call
+(`--card none` when the pull request was opened without one). A merge owes the card its merged
+moment and a pushed tag its deployed moment, both written by `cdv-notion-ticket`: the call that
+merges, and the call that pushes the tag, print that moment as their `next:` line and exit 4, and
+every later call exits 4 at the same place until `card_contract.py check <card> --moment <moment>`
+exits 0. Then the run goes on: after the merged moment to the tag, after the deployed one to the
+production steps. What was done is kept in `after-pr.json` of the run's work folder, so a later call
+neither waits for the pipeline nor merges nor tags again, and the status page shows the run as
+`waiting: card` while a moment is owed. `--card-skip <reason>` goes on without the moment that is
+owed, for the one case the card cannot hold it yet (its status waits for a pull request of another
+repository, or Notion cannot be reached); the reason is printed and kept.
+
 The last line printed is always `next: ...`: where the run goes from here.
 Exit 0 done (the `next:` line says what follows), 1 the pipeline is red, the merge or the tag was
 refused (nothing after that step ran), 2 bad input (no run profile, no `pr_cli`, a pattern with no
-`X.Y.Z`, an unknown bump, no tag of the pattern to start from), 3 the pipeline did not end before
-`--timeout` (nothing merged: run it again).
+`X.Y.Z`, an unknown bump, no tag of the pattern to start from, no `--card` where the repository
+keeps cards), 3 the pipeline did not end before `--timeout` (nothing merged: run it again), 4 the
+card owes the moment of the merge or of the deploy (nothing after that event ran: write it, then
+run it again).
 
 `next-tag` prints the tag that would follow the last tag of the pattern reachable from `--ref`
 (default `HEAD`): `conventional` bumps the major on a breaking change (`type!:` or `BREAKING
@@ -31,6 +46,8 @@ the stop at a major bump belongs to `run`.
 """
 
 import argparse
+import json
+import os
 import re
 import shlex
 import subprocess
@@ -42,18 +59,23 @@ SKILLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SKILLS / "cdv-kickoff" / "scripts"))
 
 from run_common import (  # noqa: E402
+    AFTER_PR_FILE,
     AFTER_PR_STOP,
     BAD_INPUT,
     OK,
     ScriptError,
+    after_pr_state,
     find_run_profile,
     load_run_profile,
     repo_profile,
+    run_folder,
     setting,
 )
+from run_status import Run  # noqa: E402
 
 WATCH = SKILLS / "cdv-finalize" / "scripts" / "watch_pipeline.py"
-FAILED, NOT_YET = 1, 3
+CARD_CHECK = SKILLS / "cdv-notion-ticket" / "scripts" / "card_contract.py"
+FAILED, NOT_YET, CARD_OWED = 1, 3, 4
 NUMBERS = "X.Y.Z"
 BUMPS = ("conventional", "patch", "minor", "major")
 STRATEGIES = ("merge_commit", "squash", "fast_forward")
@@ -193,9 +215,96 @@ def merge(root, cli, args):
     return out.split()[-1] if out else ""
 
 
+# -- the card on the merge path ---------------------------------------------------------------
+
+
+class MergePath:
+    """What this run's after-PR path has done (`after-pr.json` of the work folder) and the card it
+    owes a moment to. `card` is "" when the repository keeps no Notion card or the run has none."""
+
+    def __init__(self, root, run_path, profile, args):
+        self.root, self.run_path, self.args = root, run_path, args
+        self.folder = run_folder(root, run_path)
+        self.state = after_pr_state(self.folder)
+        if self.state.get("pr") != args.pr:
+            self.state = {"pr": args.pr}  # another pull request: nothing of this one is done yet
+        self.card = ""
+        if setting(profile, "ticket_system") == "notion":
+            named = (args.card or self.state.get("card") or "").strip()
+            if not named:
+                raise ScriptError("`ticket_system` is notion and the run names no card: pass `--card <key or url>`, "
+                                  "or `--card none` when the pull request was opened without a card; nothing was merged")
+            self.state["card"] = named
+            self.card = "" if named.lower() == "none" else named
+
+    def save(self, line=None):
+        self.folder.mkdir(parents=True, exist_ok=True)
+        path = self.folder / AFTER_PR_FILE
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        if line:  # the row of the status page: `waiting: card` while a moment is owed
+            try:
+                Run(self.root, str(self.run_path), line=line).refresh(line)
+            except ScriptError as error:  # the page is a view: never a reason to stop the run
+                print(f"after_pr.py: status page not written ({error})", file=sys.stderr)
+
+    def owe(self, moment, event):
+        """The event just happened: with a card, its moment is owed (True) and is the `next:` line."""
+        if not self.card:
+            self.save()
+            return False
+        self.state["owed"] = moment
+        self.state["event"] = event
+        self.save(self.next_line())
+        say(self.next_line())
+        return True
+
+    def next_line(self):
+        moment = self.state["owed"]
+        return (f"next: card - {self.state.get('event', '')}: run the merged or deployed moment of cdv-notion-ticket "
+                f"({moment}) on {self.card}, then run `after_pr.py run` again; it exits 4 until "
+                f"`card_contract.py check {self.card} --moment {moment}` exits 0")
+
+    def card_holds(self):
+        """False while the card owes the moment of the last event: the check's lines, then the `next:` line."""
+        moment = self.state.get("owed")
+        if not moment or not self.card:
+            return True
+        reason = " ".join((self.args.card_skip or "").split())
+        if reason:
+            self.state.setdefault("skipped", {})[moment] = reason
+            done = f"card: the {moment} moment of {self.card} is left unwritten: {reason}"
+        else:
+            code, lines = card_check(self.root, self.card, moment)
+            if code != OK:
+                for line in lines:
+                    say(f"card: {line}")
+                say(self.next_line())
+                return False
+            self.state.setdefault("written", []).append(moment)
+            done = f"card: {self.card} holds the {moment} moment"
+        self.state["owed"] = ""
+        self.save(done)
+        say(done)
+        return True
+
+
+def card_check(root, card, moment):
+    """(exit code, lines) of `card_contract.py check <card> --moment <moment>`; a check that cannot
+    run is not a clean card."""
+    argv = [sys.executable, str(CARD_CHECK), "check", card, "--moment", moment]
+    try:
+        proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return FAILED, [f"the check did not run: {exc}"]
+    return proc.returncode, [line for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
+
+
 def cmd_run(args):
     root = Path(args.root).resolve()
-    run = load_run_profile(find_run_profile(root, args.run))
+    run_path = find_run_profile(root, args.run)
+    run = load_run_profile(run_path)
     after = run.get("after_pr") or AFTER_PR_STOP
     if run.get("approved_by") == "judge":
         after = AFTER_PR_STOP  # a plan a judge approved is built up to the open pull request only
@@ -214,26 +323,40 @@ def cmd_run(args):
     if after == "merge-and-deploy" and pattern:
         tag_shape(pattern)  # a bad pattern or bump stops the run before anything is merged
         check_bump(bump)
+    path = MergePath(root, run_path, profile, args)  # no card named where one is kept stops the run here
+    state = path.state
 
-    # 1. Wait for the pipeline.
-    code = wait_for_pipeline(root, args)
-    if code == FAILED:
-        say("next: stop - the pipeline is red: fix it in the same pull request; nothing was merged")
-        return FAILED
-    if code == NOT_YET:
-        say("next: wait - the pipeline has not ended: run `after_pr.py run` again; nothing was merged")
-        return NOT_YET
-    if code != OK:
-        raise ScriptError("the pipeline could not be read (watch_pipeline.py exited "
-                          f"{code}); nothing was merged")
+    if not state.get("merged"):
+        # 1. Wait for the pipeline.
+        code = wait_for_pipeline(root, args)
+        if code == FAILED:
+            say("next: stop - the pipeline is red: fix it in the same pull request; nothing was merged")
+            return FAILED
+        if code == NOT_YET:
+            say("next: wait - the pipeline has not ended: run `after_pr.py run` again; nothing was merged")
+            return NOT_YET
+        if code != OK:
+            raise ScriptError("the pipeline could not be read (watch_pipeline.py exited "
+                              f"{code}); nothing was merged")
 
-    # 2. Merge.
-    try:
-        commit = merge(root, cli, args)
-    except StepFailed as exc:
-        say(f"next: stop - {exc}; nothing was merged")
-        return FAILED
-    say(f"merged #{args.pr}: {commit or '(commit not printed)'}")
+        # 2. Merge.
+        try:
+            commit = merge(root, cli, args)
+        except StepFailed as exc:
+            say(f"next: stop - {exc}; nothing was merged")
+            return FAILED
+        say(f"merged #{args.pr}: {commit or '(commit not printed)'}")
+        state.update(merged=True, commit=commit)
+        if path.owe("merged", f"#{args.pr} is merged"):
+            return CARD_OWED
+    else:
+        commit = state.get("commit") or ""
+        say(f"merged #{args.pr} in an earlier call: {commit or '(commit not printed)'}")
+    if not path.card_holds():
+        return CARD_OWED
+    if state.get("tag"):
+        say(f"tagged {state['tag']} in an earlier call")
+        return production_steps()
     if after == "merge-when-green":
         say(f"next: stop - merged #{args.pr} on after_pr: merge-when-green; the run ends here")
         return OK
@@ -262,7 +385,13 @@ def cmd_run(args):
         say(f"next: stop at the merge - the tag was not pushed: {exc}")
         return FAILED
     say(f"tagged {tag} at {target[:12]} and pushed it")
+    state["tag"] = tag
+    if path.owe("deployed", f"{tag} is pushed; when the deploy it starts has ended"):
+        return CARD_OWED
+    return production_steps()
 
+
+def production_steps():
     # 4. The production steps.
     say("next: the production steps of cdv-rollout (Step 2), one per question; with the developer away, "
         "stop at the first")
@@ -280,6 +409,8 @@ def main(argv=None):
     p.add_argument("--strategy", choices=STRATEGIES)
     p.add_argument("--timeout", type=float, default=1800.0, help="seconds to wait for the pipeline (default 1800)")
     p.add_argument("--interval", type=float, default=30.0, help="seconds between two reads (default 30)")
+    p.add_argument("--card", help="the run's card (a key or a url), or `none`; kept for the later calls")
+    p.add_argument("--card-skip", metavar="REASON", help="go on without the card moment that is owed, for this reason")
     p.set_defaults(func=cmd_run)
     p = sub.add_parser("next-tag", help="the tag that follows the last one of the pattern")
     p.add_argument("--ref", default="HEAD")

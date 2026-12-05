@@ -4,6 +4,7 @@ and the screenshot gallery the run stops on (S7: C51-C53)."""
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import unittest
@@ -137,6 +138,107 @@ class QaReportTest(RunFolderCase):
         self.assertEqual(script("qa_report.py", "add", "--root", self.root, "--dir", folder, *args).returncode, 0)
         self.assertTrue(any(folder.iterdir()))
         self.assertIn("Open", script("qa_report.py", "render", "--root", self.root, "--dir", folder).stdout)
+
+
+# A fake cdv-notion client: `upload <file>` prints what the real one prints, with an id that counts
+# the uploads, or refuses a file named in $FAKE_REFUSED. Every call is appended to $FAKE_LOG.
+FAKE_NOTION = """import os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(" ".join([args[0]] + [os.path.basename(a) for a in args[1:]]) + "\\n")
+name = os.path.basename(args[1])
+if name in os.environ.get("FAKE_REFUSED", "").split(","):
+    print("![" + name + "](file-upload://00000000-0000-4000-8000-999999999999)")  # made, never sent
+    print("warning: one try failed", file=sys.stderr)
+    sys.exit("Notion refused " + name + ": 400 the file is not an image")
+count = len(open(os.environ["FAKE_LOG"]).read().splitlines())
+print("uploaded " + name + " (uploaded): within one hour, put this line in a body")
+print("![" + name + "](file-upload://00000000-0000-4000-8000-%012d)" % count)
+print("or as a files property: --set 'Files=file-upload://00000000-0000-4000-8000-%012d'" % count)
+"""
+UPLOAD = "file-upload://00000000-0000-4000-8000-{:012d}"
+
+
+class QaUploadTest(RunFolderCase):
+    """`qa_report.py upload` run from a copy of the skills tree whose Notion client is the fake above:
+    nothing reaches Notion (criteria 32 and 33 of the usage review release)."""
+
+    def setUp(self):
+        super().setUp()
+        tree = self.tmp / "skills"
+        for skill in ("cdv-qa", "cdv-kickoff"):
+            shutil.copytree(REPO_ROOT / "skills" / skill / "scripts", tree / skill / "scripts")
+        self.client = tree / "cdv-notion" / "scripts" / "notion"
+        self.client.parent.mkdir(parents=True)
+        self.client.write_text(FAKE_NOTION)
+        self.script = tree / "cdv-qa" / "scripts" / "qa_report.py"
+        self.log = self.tmp / "notion.log"
+        self.log.write_text("")
+
+    def report(self, *args, refused=""):
+        env = dict(self.env, FAKE_LOG=str(self.log), FAKE_REFUSED=refused)
+        return subprocess.run([sys.executable, str(self.script), *[str(a) for a in args], "--root", str(self.root)],
+                              capture_output=True, text=True, env=env)
+
+    def step(self, what, result, shot):
+        proc = self.report("add", "--what", what, "--expected", "As the plan says", "--result", result,
+                           "--screenshot", self.shot(shot))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def three_steps(self):
+        self.step("Open the invoice list", "pass", "1-list.png")
+        self.step("Click Export with no month", "fail", "2-no-month.png")
+        self.step("Click [Export] for March", "pass", "3-export.png")
+
+    def test_upload_prints_the_passed_steps_in_order_with_the_step_as_caption(self):
+        self.three_steps()
+        proc = self.report("upload")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "**Telas:**\n\n"
+                                      f"![Open the invoice list]({UPLOAD.format(1)})\n\n"
+                                      f"![Click \\[Export\\] for March]({UPLOAD.format(2)})\n")
+        # The failed step's screenshot is left out: it is never sent.
+        self.assertEqual(self.log.read_text().splitlines(), ["upload 1-list.png", "upload 3-export.png"])
+        self.assertEqual((self.root / "RUN-invoice-export" / "qa-telas.md").read_text(), proc.stdout)
+        # No step at all: the label alone, still exit 0.
+        (self.root / "RUN-invoice-export" / "qa-report.json").write_text("[]")
+        proc = self.report("upload")
+        self.assertEqual((proc.returncode, proc.stdout), (0, "**Telas:**\n"), proc.stderr)
+
+    def test_a_failed_upload_is_listed_with_its_file_name_and_the_run_goes_on(self):
+        self.three_steps()
+        proc = self.report("upload", refused="1-list.png")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "**Telas:**\n\n"
+                                      f"![Click \\[Export\\] for March]({UPLOAD.format(2)})\n\n"
+                                      "- 1-list.png: envio falhou - Notion refused 1-list.png: 400 the file is not an image\n")
+        # A screenshot that is gone, and a machine with no client: each is a line, never an exit code.
+        (self.shots / "3-export.png").unlink()
+        proc = self.report("upload")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("- 3-export.png: envio falhou - no file at that path\n", proc.stdout)
+        self.assertIn(f"![Open the invoice list]({UPLOAD.format(3)})", proc.stdout)
+        self.client.unlink()
+        proc = self.report("upload")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "**Telas:**\n\n- 1-list.png: envio falhou - the cdv-notion client is not installed\n"
+                                      "- 3-export.png: envio falhou - no file at that path\n")
+
+    def test_the_skills_put_the_screenshots_on_the_card_when_the_qa_stage_ends(self):
+        def assert_in(path, *patterns):
+            regexes = [re.compile(p, re.I) for p in patterns]
+            text = (REPO_ROOT / "skills" / path).read_text(encoding="utf-8")
+            self.assertTrue([s for s in sentences(text) if all(r.search(s) for r in regexes)],
+                            f"no sentence of {path} holds all of {patterns}")
+
+        assert_in("cdv-qa/SKILL.md", r"`qa` stage ends", r"`qa_report\.py upload`", r"`notion upload`", r"step order", r"caption")
+        assert_in("cdv-qa/SKILL.md", r"upload fails", r"file name", r"failure", r"exits `0`", r"run goes on")
+        assert_in("cdv-qa/SKILL.md", r"failed step's screenshot", r"not uploaded")
+        assert_in("cdv-notion-ticket/SKILL.md", r"`qa` stage", r"`qa_report\.py upload`", r"under `Telas:`",
+                  r"step order", r"caption")
+        assert_in("cdv-notion-ticket/SKILL.md", r"envio falhou", r"stays on the card", r"run goes on")
+        assert_in("cdv-kickoff/SKILL.md", r"`qa` stage ends", r"`qa_report\.py upload`", r"`cdv-notion-ticket`",
+                  r"`Telas:`")
 
 
 class QaManifestTest(RunFolderCase):

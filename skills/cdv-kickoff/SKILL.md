@@ -48,6 +48,7 @@ row per run of every repository on the machine: stage, child, since, what the ru
 developer for and its last line. Pass `--waiting <what>` when the stage now waits on the developer
 (a stop, a question) and `--line <text>` with your status line; a run whose chain is complete keeps
 its row with `stage: done`.
+A run whose merge or deploy ended without its card moment (`after_pr.py run` exited `4`) shows on the page as `waiting: card` until the card holds that moment.
 
 ## While the developer is away
 
@@ -250,6 +251,7 @@ Rules of the run:
 - When the approved plan lists a one-way door in its `Landing` table, switch the run profile to `builder_role: builder_risk` (and validate it again) before you dispatch the builder.
 - After the build, start one tlc review (`verify`) and one code review (`review`) together, two fresh children on the same commit. Record both with `run_status.py start verify` and `run_status.py start review`: the two run at the same time, and `run_status.py start fix` exits `3` until both are done. `fix` is skipped only when both reviews are. When both have reported, start one fixer with both lists: the tlc review's `review.md` and the code review's directory. There is no second review: neither review runs after the fixes, and a second `run_status.py start verify` exits `3` and marks the stage `capped`. Write each open item the fixer leaves, tagged `defect` or `proof-gap`, into the pull request description with the fixer's reason; with the stage `capped` or not, go on to the QA.
 - When the `qa` stage ends, run `qa_gallery.py show` (in `.claude/skills/cdv-qa/scripts/`): when it exits `0` (a screen changed and the developer is here), show the developer the screenshot gallery it wrote (`gallery.html` in the work folder) and wait for one answer before the pull request, with the stop on the status page through `run_status.py done qa --child <id> --waiting "the screenshot gallery"`; exit `3` is no stop (no screen changed, or the developer is away).
+- When the `qa` stage ends and the run has a card, once the gallery is answered fine (or at once when it is no stop), run `qa_report.py upload` and the screenshots write of `cdv-notion-ticket`, which places the block it prints under `**Telas:**` on the card; a screenshot that could not be uploaded is a line of that block, and the run goes on.
 - Record that one answer with `qa_gallery.py answer --fine`, or with `qa_gallery.py answer --problem <the developer's words>` when it names a problem: the problem goes to one fixer child with the developer's words, then a QA child takes the re-shot of the steps the fix touches, and `qa_gallery.py show` runs again.
 - `finalize` starts only when `qa_gallery.py ready` exits `0` (the gallery answered fine, or no stop); a run whose `qa` stage is skipped has no gallery.
 - While the developer is away (`harness away`), stop and ask before any step that sends something to a person or a live automation, writes in production or deploys, whatever the mode and whatever the brief says: the question waits for the list they get when back, and the only merge or deploy that runs is the one `after_pr` holds from the developer's own sentence.
@@ -277,6 +279,7 @@ result, the QA steps with their screenshots, what stayed open after verification
 status. Merge, deploy and production steps then belong to `cdv-rollout`, after the developer says
 the pull request merged.
 The run goes past the pull request only on `merge-when-green` or `merge-and-deploy`, values recorded from the developer's own sentence and never on a plan a judge approved, which is always `stop`: then `cdv-rollout` runs `after_pr.py run` (wait for the pipeline, merge, and for a deploy the tag and the production steps).
+After its merge and after its deploy `after_pr.py run` exits `4` and names the `cdv-notion-ticket` moment to run next (merged, deployed): write it on the card and run the script again, since the run is not over while the card owes a moment.
 
 ## The final report
 

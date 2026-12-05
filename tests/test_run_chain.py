@@ -374,6 +374,32 @@ class StatusPageTest(RepoCase):
         self.assertEqual((rows["blog-checkout"]["stage"], rows["blog-checkout"]["last_line"]), ("done", "pull request open"))
         self.assertIn("verify+review", self.page.with_name("runs.html").read_text(encoding="utf-8"))
 
+    def test_a_merge_or_deploy_without_its_card_moment_shows_as_waiting_card(self):
+        repo = self.make_repo("shop-checkout", repo_name="shop", run=SHORT_RUN)
+        after_pr = repo / ".specs" / "features" / "invoice-export" / "after-pr.json"
+        self.ok(repo, "start", "build")
+        self.assertEqual(self.rows()["shop"]["waiting"], "")  # the after-PR path has not run
+        # The deploy ended and the card moment is not written: `waiting: card`, also on the HTML page.
+        after_pr.write_text(json.dumps({"pr": 5, "merged": True, "tag": "v1.5.0", "card": "APP-7", "owed": "deployed"}))
+        self.ok(repo, "done", "build")
+        self.assertEqual(self.rows()["shop"]["waiting"], "card")
+        self.assertIn('<tr class="waiting">', self.page.with_name("runs.html").read_text(encoding="utf-8"))
+        # The same after a merge; and what the orchestrator says the run waits for comes first.
+        after_pr.write_text(json.dumps({"pr": 5, "merged": True, "card": "APP-7", "owed": "merged"}))
+        self.ok(repo, "start", "finalize", "--waiting", "the screenshot gallery")
+        self.assertEqual(self.rows()["shop"]["waiting"], "the screenshot gallery")
+        # The moment written (nothing owed), or a file that is not the path's: waiting for nothing.
+        for text in (json.dumps({"pr": 5, "merged": True, "card": "APP-7", "owed": "", "written": ["merged"]}),
+                     json.dumps({"owed": "soon"}), "not json"):
+            with self.subTest(after_pr=text):
+                after_pr.with_name("status.json").unlink()  # the chain from its start again
+                after_pr.write_text(json.dumps({"owed": "merged"}))
+                self.ok(repo, "start", "build")
+                self.assertEqual(self.rows()["shop"]["waiting"], "card")
+                after_pr.write_text(text)
+                self.ok(repo, "done", "build")
+                self.assertEqual(self.rows()["shop"]["waiting"], "")
+
     def test_status_page_survives_two_writers_at_once(self):
         repos = [self.make_repo(f"repo-{n}", repo_name=f"app-{n}") for n in range(6)]
         # A busy machine: many rows already on the page make each writer's read-and-replace slow,

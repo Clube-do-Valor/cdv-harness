@@ -41,7 +41,10 @@ The card opens on the part a person reads; what an agent works from is one click
   code say: what they do not say is left out, never guessed. `**O que muda:**` is followed by 1 to 3
   list items: what will change for who asked, rewritten at the closing as what changed, with
   `Fora do código:` for what was done or is pending outside the code. `**Telas:**` holds the
-  screenshots of the QA.
+  screenshots of the QA: when the `qa` stage of a run ends, the screenshot of each passed step, in
+  step order, each alone on its line with the step's text as its caption
+  (`![<the step>](file-upload://<id>)`, the block `qa_report.py upload` prints). A screenshot that
+  could not be uploaded is a line `- <file name>: envio falhou - <the failure>` under the images.
 - The toggle `Para o agente` holds `## Pedido` and `## Entrega`, in that order.
 - `## Pedido` holds the request as it arrived, in the words of who asked. It is never rewritten: a
   body someone else wrote goes under `## Pedido` without changing a word.
@@ -100,6 +103,11 @@ moved once, unchanged, under a new `## Pedido`, and is a task card from then on.
 
 The requester is who asked. A card created for a project whose owner asked has no requester: the
 project already says who.
+
+A run that merges or deploys by itself (`after_pr.py run` of `cdv-rollout`) holds its next step until
+the card is at that moment: `card_contract.py check <card> --moment merged` (or `deployed`) reports
+the finding `moment` while the card's status is before it, whoever the card belongs to. The QA
+screenshots under `**Telas:**` are written when the `qa` stage ends and set no status.
 
 A card whose request another card absorbed gets the archived status and, as the first line of its
 body, `Pedido atendido em <key of the kept card>.`

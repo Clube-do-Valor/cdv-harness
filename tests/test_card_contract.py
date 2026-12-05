@@ -1435,5 +1435,44 @@ class ReaderLayoutTest(CardCase):
         self.assertIn("card.old_layout_since", err)
 
 
+class MomentTest(CardCase):
+    """`check --moment`: what a run's after-PR path asks after its merge and after its deploy
+    (criteria 30 and 31 of the usage review release)."""
+
+    def new(self, number, **properties):
+        return self.add(cf.task(number, reader_card(), created=cf.CREATED_NEW, pr=PR_URL, summary=SUMMARY, **properties))
+
+    def test_a_card_before_the_moment_is_a_finding_and_one_at_it_is_clean(self):
+        for moment in ("merged", "deployed"):
+            for number, (status, expected) in enumerate({"In progress": ["moment"], "Code Review": ["moment"],
+                                                         "Rollout": [], "Done": []}.items(), start=1):
+                with self.subTest(moment=moment, status=status):
+                    page = self.new(number, status=status)
+                    self.assertEqual(self.rules(page, "--moment", moment), expected)
+                    self.assertEqual(self.rules(page), [])  # without the flag the status is not asked
+        code, out, _ = self.check(self.new(9, status="Code Review"), "--moment", "merged")
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"^moment: the status is 'Code Review', before the merged moment\. Run the merged or "
+                              r"deployed moment of cdv-notion-ticket on \S+, which sets the status 'Rollout'\n$")
+
+    def test_the_moment_is_asked_of_any_card_the_run_delivered_and_only_of_a_card(self):
+        theirs = self.new(1, status="Code Review", assignee=(BRUNO,))
+        self.assertClean(theirs)
+        self.assertEqual(self.rules(theirs, "--moment", "merged"), ["moment"])
+        old = self.add(cf.task(2, "", status="Code Review", created="2026-10-31T23:59:00.000Z"))
+        self.assertClean(old)
+        self.assertEqual(self.rules(old, "--moment", "deployed"), ["moment"])
+        wiki = cf.row(3, cf.DS_WIKI)
+        self.fake.add(wiki, "A page of the wiki.\n")
+        self.assertEqual(self.rules(wiki["id"], "--moment", "merged"), ["moment"])
+        self.assertIn("is not a task card or a form ticket", self.check(wiki["id"], "--moment", "merged")[1])
+        # The moment comes first, then what the card still owes at it.
+        late = self.add(cf.task(4, reader_card(changes=0), created=cf.CREATED_NEW, status="In progress"))
+        self.assertEqual(self.rules(late, "--moment", "merged"), ["moment", "what-changes"])
+        code, _, err = self.check(late, "--moment", "validated")
+        self.assertEqual(code, 2)
+        self.assertIn("--moment", err)
+
+
 if __name__ == "__main__":
     unittest.main()
