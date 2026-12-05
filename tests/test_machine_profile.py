@@ -126,13 +126,13 @@ class MachineFileTest(MachineCase):
 
     def test_machine_file_wins_over_the_repository_profile_key_by_key(self):
         self.profile("repo_name: app\ndefault_branch: main\nrestart_tool: repo-restart\nwait_tool: repo-wait\n")
-        self.machine("restart_tool: host-restart\nconfig_dirs:\n  - ~/.claude\n  - ~/.claude-second\n")
+        self.machine("restart_tool: host-restart\nconfig_dirs:\n  - ~/.claude\n  - ~/.claude-b\n")
         common = load_source("machine_run_common", SCRIPTS / "run_common.py")
         values = common.repo_profile(self.repo)
         self.assertEqual(values["restart_tool"], "host-restart")
         self.assertEqual(values["wait_tool"], "repo-wait")
         self.assertEqual(values["repo_name"], "app")
-        self.assertEqual(values["config_dirs"], ["~/.claude", "~/.claude-second"])
+        self.assertEqual(values["config_dirs"], ["~/.claude", "~/.claude-b"])
 
     def test_role_target_reads_the_model_ids_from_the_machine_file(self):
         self.machine("account_work: provider-work\nmodel_sonnet: sonnet-from-machine\ndelegate_tool: host-delegate\n")
@@ -190,7 +190,7 @@ class MachineFileTest(MachineCase):
 
     def test_a_flat_file_with_comments_and_lists_prints_nothing(self):
         self.machine("# this machine\nrestart_tool: host-restart  # the host call\ndelegate_tool: host-restart\n"
-                     "config_dirs:\n  - ~/.claude\n- ~/.claude-second\n\nwait_tool: 'quoted: value'\n")
+                     "config_dirs:\n  - ~/.claude\n- ~/.claude-b\n\nwait_tool: 'quoted: value'\n")
         for name, (value, err) in self.seen().items():
             with self.subTest(reader=name):
                 self.assertEqual((value, err), ("host-restart", ""))

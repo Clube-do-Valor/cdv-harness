@@ -209,7 +209,7 @@ class UserHookTest(HarnessTestCase):
 
     def test_user_sync_installs_checkout_fresh_in_the_config_dir(self):
         # Criterion 19: the hook's file, executable, and its SessionStart entry through the config dir.
-        other = self.tmp / "claude-second"
+        other = self.tmp / "claude-b"
         for config, extra in ((self.config, ()), (other, ("--config-dir", str(other)))):
             with self.subTest(config=config.name):
                 result = self.sync_user("v0.1.0", *extra)
