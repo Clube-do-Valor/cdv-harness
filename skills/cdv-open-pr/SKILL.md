@@ -3,7 +3,7 @@ name: cdv-open-pr
 description: >
   Open or update the pull request of a branch through the host's API (`profile.pr_cli`, the bundled `bb` client for Bitbucket or `gh` for GitHub) — conventional title, the finalize description plus the `🏷️ Ticket` section with the ticket hyperlinked, the default reviewers, close-source-branch. Called by `cdv-finalize` Step 9 right after the push; triggers on its own on "abre o PR", "open the PR", "abre os PRs dos workers", "atualiza a descrição do PR", "comenta no PR". Claude in Chrome only as the fallback when the developer has no token and does not want to create one now; do NOT use to merge, approve or decline.
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: augusto-henriques
 ---
 

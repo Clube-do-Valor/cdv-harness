@@ -3,7 +3,7 @@ name: cdv-notion-project
 description: >
   Own a Notion project page in the card contract: keep the briefing as it arrived in the request toggle, write the project as it stands in the current toggle (objective, what will and will not be done, dependencies, decisions, the dated scope log), score its effort, cut it into tasks the size of one plan each and create only the cards the developer approves, and log every scope change after the first approved plan. Runs when there is a briefing to refine, a project to cut into tasks, a plan of the project approved, or a scope change to log; triggers on "refina esse projeto", "quebra o projeto em tasks", "registra a mudança de escopo", "atualiza a página do projeto". Works through the cdv-notion client, in a repository or at user level. Do NOT use for a task card or a helpdesk ticket (cdv-notion-ticket), for the plan of one task (tlc-spec-lean, started by cdv-kickoff), or to rewrite the request toggle, which no skill writes.
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: augusto-henriques
 ---
 

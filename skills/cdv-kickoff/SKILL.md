@@ -14,7 +14,7 @@ description: >
   (cdv-debug), an open interview (cdv-grilling), a review of an existing branch (cdv-code-review), or
   a factory run (cdv-factory-small-feature).
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: augusto-henriques
 ---
 

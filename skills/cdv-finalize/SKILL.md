@@ -3,7 +3,7 @@ name: cdv-finalize
 description: >
   Finalize a feature branch — ephemeral `<slug>-pr.md` at repo root (lean PR format, never committed), atomic conventional commits with inferred scope, branch guard, state report, then the push and the pull request opened (or updated) through `cdv-open-pr` at wrap-up (never merges). Triggers on "finaliza essa feature", "wrap up this branch", "gera o PR description e os commits", "comita isso e prepara o PR". Do NOT use for planning unimplemented work (cdv-kickoff), PRD/PROGRESS artifacts, or merging.
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: augusto-henriques
 ---
 

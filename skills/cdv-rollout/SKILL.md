@@ -12,7 +12,7 @@ description: >
   without the developer's word (a sentence in the run profile counts), before the pull request
   exists (cdv-finalize), or for an investigation in production (cdv-debug with cdv-prod).
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: augusto-henriques
 ---
 

@@ -43,11 +43,11 @@
     },
     {
       "name": "cdv-finalize",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "owner": "augusto-henriques",
       "description": "Finalize a feature branch — ephemeral `<slug>-pr.md` at repo root (lean PR format, never committed), atomic conventional commits with inferred scope, branch guard, state report, then the push and the pull request opened (or updated) through `cdv-open-pr` at wrap-up (never merges). Triggers on \"finaliza essa feature\", \"wrap up this branch\", \"gera o PR description e os commits\", \"comita isso e prepara o PR\". Do NOT use for planning unimplemented work (cdv-kickoff), PRD/PROGRESS artifacts, or merging.",
       "path": "skills/cdv-finalize",
-      "contentHash": "8ea518a58f91462850e8baa14a1fcadedaa50e9df8cd91e18d45437b9a885de6"
+      "contentHash": "4b209916571fc025678dd6d37d92f8634cbced7cbb446b41457b7d1be9b5cc19"
     },
     {
       "name": "cdv-frontend",
@@ -83,11 +83,11 @@
     },
     {
       "name": "cdv-kickoff",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "owner": "augusto-henriques",
       "description": "Start a feature or a fix larger than a one-liner with one command - read the request (a card link, a chat thread, a brief) and the repository, propose the run profile through its scripts (track small/medium/big/urgent, chain, roles, optional steps, what happens after the pull request), ask one question screen (track, optional steps, after the pull request; on small only the after-PR question), write and validate the run profile, then run the chain (grilling, tlc-spec-lean plan, build, the tlc review and the code review together, one fix pass, browser QA, PR, pipeline, card) with no prompt per stage, stopping only where the profile says. Triggers on \"start this feature\", \"kickoff\", \"/cdv-kickoff\", \"começa essa feature\", \"vamos fazer esse card\", or a hand-off from cdv-debug or cdv-grilling. Do NOT use for a pure root-cause investigation with no build (cdv-debug), an open interview (cdv-grilling), a review of an existing branch (cdv-code-review), or a factory run (cdv-factory-small-feature).",
       "path": "skills/cdv-kickoff",
-      "contentHash": "d663bec82b2b1943bb3135bb4dd9db0f2978c80e57592561201b5b397e4de86e"
+      "contentHash": "9536bf78c8cbb17f7827ea219b6fa2286f24263677e4baa3a298d48d82f6125d"
     },
     {
       "name": "cdv-notion",
@@ -99,11 +99,11 @@
     },
     {
       "name": "cdv-notion-project",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "owner": "augusto-henriques",
       "description": "Own a Notion project page in the card contract: keep the briefing as it arrived in the request toggle, write the project as it stands in the current toggle (objective, what will and will not be done, dependencies, decisions, the dated scope log), score its effort, cut it into tasks the size of one plan each and create only the cards the developer approves, and log every scope change after the first approved plan. Runs when there is a briefing to refine, a project to cut into tasks, a plan of the project approved, or a scope change to log; triggers on \"refina esse projeto\", \"quebra o projeto em tasks\", \"registra a mudança de escopo\", \"atualiza a página do projeto\". Works through the cdv-notion client, in a repository or at user level. Do NOT use for a task card or a helpdesk ticket (cdv-notion-ticket), for the plan of one task (tlc-spec-lean, started by cdv-kickoff), or to rewrite the request toggle, which no skill writes.",
       "path": "skills/cdv-notion-project",
-      "contentHash": "f7d6b8b80a31c1c23236ef0999222b84890412fc34105ecb0532a10a4bf49997"
+      "contentHash": "37bc2dec8a95e69e870e4121bab2adf1ab197de8540cece257d6e1a4db5e54b6"
     },
     {
       "name": "cdv-notion-ticket",
@@ -111,15 +111,15 @@
       "owner": "augusto-henriques",
       "description": "Own a Notion task card and a helpdesk form ticket from the request to the closing, in the card contract (references/card-contract.md): write the card at each moment of its event - request arrives, plan approved (the delivery zone and the plan as a child page), pull request open (the PRs line, the pull request property, the one-sentence summary), merged or deployed (the closing), validated by who asked - set the status of that moment, triage and close a form ticket, merge request cards that one delivery serves, and hold every write to card_contract.py check. Works through the cdv-notion client, in a repository or at user level. Called by cdv-kickoff, cdv-open-pr, cdv-debug, cdv-rollout and cdv-prod at their events; triggers on \"atualiza o card\", \"fecha o chamado\", \"escreve o card dessa entrega\", \"o que escrevo no ticket\", \"junta esses cards\". Do NOT use for the pull request description (cdv-finalize), a project page (cdv-notion-project), or the investigation report of a bug (cdv-debug keeps it in the chat).",
       "path": "skills/cdv-notion-ticket",
-      "contentHash": "a91cc00a369bf9bebb37c1cd4acf3530080042cd15f6424211ee244a97ea2c7a"
+      "contentHash": "1343aee942f87de009525e45b9545467bc61a20b01efbf41e0e5596b7912fac6"
     },
     {
       "name": "cdv-open-pr",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "owner": "augusto-henriques",
       "description": "Open or update the pull request of a branch through the host's API (`profile.pr_cli`, the bundled `bb` client for Bitbucket or `gh` for GitHub) — conventional title, the finalize description plus the `🏷️ Ticket` section with the ticket hyperlinked, the default reviewers, close-source-branch. Called by `cdv-finalize` Step 9 right after the push; triggers on its own on \"abre o PR\", \"open the PR\", \"abre os PRs dos workers\", \"atualiza a descrição do PR\", \"comenta no PR\". Claude in Chrome only as the fallback when the developer has no token and does not want to create one now; do NOT use to merge, approve or decline.",
       "path": "skills/cdv-open-pr",
-      "contentHash": "625d5fa03725327bf03bc137c639c0f3b631cdaba0eafd695d0339480674671d"
+      "contentHash": "61bec9ec8f78b5cb50f624dcc0caebd67377417b5f6f1230f9ff0dfebd03d2f8"
     },
     {
       "name": "cdv-pr-review",
@@ -139,11 +139,11 @@
     },
     {
       "name": "cdv-qa",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "owner": "augusto-henriques",
       "description": "Browser QA of a feature branch, run by the agent itself - open the local application (or the worktree's side stack), do each step the plan promises the way a user would, take a screenshot of what it saw, record every step with qa_report.py and put the rendered list in the final report; external test records are registered in qa_manifest.py before they are created, named with the repository's test marker and deleted at the end. A step-by-step mode hands each step to the developer instead. Triggers on the `qa` stage of a cdv-kickoff run, \"testa no navegador\", \"faz o QA\", \"run the browser QA\", \"test it in Chrome\". Do NOT use for writing unit or feature tests (the builder's work), for a design judgement of a screen (the repository's design skill), for a production smoke test (never), or for code review (cdv-code-review).",
       "path": "skills/cdv-qa",
-      "contentHash": "043df55dd974db04c800bdd1373d82b9de780b40b956dcd92a27370c9cb46a1b"
+      "contentHash": "fd0b26653f0b59adf0b6ae48698482cf321a6a54bbce2a951b73106be65a78a0"
     },
     {
       "name": "cdv-research-round",
@@ -155,11 +155,11 @@
     },
     {
       "name": "cdv-rollout",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "owner": "augusto-henriques",
       "description": "After a pull request is merged or deployed - close the card through cdv-notion-ticket (its closing and the status of that event, a comment per production step), then list the production steps the deploy does not run by itself (migrations run by hand, configuration, backfills, flags, a worker restart, a data fix) and take the developer through them one per question, each read through cdv-prod and each write through its protocol. Triggers on \"mergeou\", \"merged\", \"foi pro ar\", \"deployed\", \"subiu em produção\", \"o que falta em produção?\", \"rollout dessa feature\". Also runs a kickoff run's after-PR answer (after_pr.py: wait for the pipeline, merge, tag) and offers the cleanup of the run's worktree. Do NOT use to merge, tag or deploy without the developer's word (a sentence in the run profile counts), before the pull request exists (cdv-finalize), or for an investigation in production (cdv-debug with cdv-prod).",
       "path": "skills/cdv-rollout",
-      "contentHash": "d85173eca42412e2435c609da2715f1e37736cdfcdfbb4b1ae9c1df542e7fabe"
+      "contentHash": "1e1e08ddec5c95c7b54ab164784aa1b04b857feaa3e2c6a0f99c28fe366d0fb8"
     },
     {
       "name": "create-adr",

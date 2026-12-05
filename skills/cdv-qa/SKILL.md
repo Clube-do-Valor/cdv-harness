@@ -11,7 +11,7 @@ description: >
   (the builder's work), for a design judgement of a screen (the repository's design skill), for a
   production smoke test (never), or for code review (cdv-code-review).
 metadata:
-  version: 0.1.0
+  version: 0.2.0
   owner: augusto-henriques
 ---
 
