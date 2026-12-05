@@ -266,7 +266,7 @@ class NamesMapTest(CardCase):
             "request": "Descrição do Projeto", "current": "Discovery & Define",
             "checklist": "Checklist de Desenvolvimento"})
         self.assertEqual(names["projects"]["properties"], {"executors": "Executores", "score": "Pontuação Total Projeto"})
-        self.assertEqual((names["since"], names["old_layout_since"]), ("2026-12-04", "2026-11-25"))
+        self.assertEqual((names["since"], names["old_layout_since"]), ("2026-12-07", "2026-11-25"))
 
     def test_card_setting_replaces_a_default_and_bad_settings_exit_2(self):
         review = self.add(cf.task(1, full_task(), status="Code Review", summary=SUMMARY))
