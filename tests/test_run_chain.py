@@ -537,6 +537,12 @@ class BriefTest(RepoCase):
                 )
                 for part in (r"HEAD", r"tree is clean", r"test command.*result", r"what is next", r"what was not done"):
                     self.assertRegex(found[0], part)
+                # The hook that says when the line is reached is named where the rule is.
+                self.assertRegex(found[0], r"300k tokens \(the `context-line` hook says so after a tool call\)")
+        orders = [s for s in sentences(ORDERS_TEMPLATE.read_text()) if "300k tokens" in s]
+        self.assertEqual(len(orders), 1)
+        self.assertRegex(" ".join(orders[0].split()),
+                         r"300k tokens \(the `context-line` hook says so after a tool call\), whichever comes first")
 
     def test_kickoff_writes_standing_orders_and_every_brief_points_at_them(self):
         run = self.write_run()

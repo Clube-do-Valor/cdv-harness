@@ -7,8 +7,9 @@ every new child read them from here.
 
 1. **One piece per session.** The orchestrator's piece is one stage. A child's piece is one slice of
    the plan or one job (a review, a fix pass, a QA walk). A session ends when its piece is done or
-   when its context nears about 300k tokens, whichever comes first: it commits, writes its handoff
-   file `handoffs/<role>-NN.md` in the work folder, and stops. The handoff holds the state checked
+   when its context nears about 300k tokens (the `context-line` hook says so after a tool call),
+   whichever comes first: it commits, writes its handoff file `handoffs/<role>-NN.md` in the work
+   folder, and stops. The handoff holds the state checked
    by command (HEAD, clean tree or not, which tests ran and their result), what is next, and what
    was not done.
 2. **The orchestrator hands itself off too, and the run never waits for it.** At each stage

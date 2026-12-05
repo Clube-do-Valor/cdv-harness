@@ -162,8 +162,8 @@ def render_brief(root, profile_path, run, repo, role):
     lines += gate_lines(repo)
     lines += [
         "",
-        f"Handoff: end when your piece is done or when your context nears about 300k tokens, whichever "
-        f"comes first: commit, then write `{folder}/{next_handoff(work, role)}` holding, checked by "
+        f"Handoff: end when your piece is done or when your context nears about 300k tokens (the "
+        f"`context-line` hook says so after a tool call), whichever comes first: commit, then write `{folder}/{next_handoff(work, role)}` holding, checked by "
         "command, the HEAD sha, whether the tree is clean (`git status --porcelain`), each test command "
         "you ran with its result line, what is next, and what was not done. You get no second message: "
         "more work starts a new child from your handoff file.",
