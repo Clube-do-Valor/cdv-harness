@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """card_contract.py - hold a Notion card to the card contract (references/card-contract.md).
 
-  card_contract.py check <ref> [--body-replaced] [--json] [--moment merged|deployed]
+  card_contract.py check <ref> [--body-replaced] [--json] [--moment merged|deployed [--after <time>]]
   card_contract.py accept-request <ref>
   card_contract.py skeleton task|task-small|form-closing|project
 
@@ -15,6 +15,10 @@ of someone else, unless `--body-replaced` says the write just replaced its whole
 `--moment merged` (or `deployed`) is what a run's after-PR path asks after its merge or its deploy:
 it adds the finding `moment` while the card's status is before that moment, whoever the card
 belongs to and whenever it was created, and for a page that is not a task card or a form ticket.
+`--after <time>` (ISO 8601, UTC when it names no zone) is the time of that merge or deploy: the
+finding stays while the card was not edited after it, so a card already at that status before the
+event does not pass. Notion keeps a page's edit time to the minute: a write in the same minute as
+the event does not count.
 
 A task card has two layouts. One created on or after `since` opens on `## Resumo` and keeps
 `## Pedido` and `## Entrega` inside the toggle `Para o agente`. One created before `since` and left
@@ -1249,9 +1253,21 @@ def say_not_whole(card):
           "pinned or compared", file=sys.stderr)
 
 
-def moment_rule(card, ref, moment):
-    """The finding of `--moment`: the card of a run that merged or deployed is not at that moment yet.
-    Whose card it is and when it was created do not matter: the run delivered it."""
+def moment_time(text):
+    """A time of `--after` or of the page, aware and in UTC (no zone named: UTC); None when unreadable."""
+    try:
+        when = datetime.datetime.fromisoformat((text or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return when.replace(tzinfo=datetime.timezone.utc)
+    return when.astimezone(datetime.timezone.utc)
+
+
+def moment_rule(card, ref, moment, after=None):
+    """The finding of `--moment`: the card of a run that merged or deployed is not at that moment yet,
+    or (with `after`, the time of that event) was not edited since. Whose card it is and when it was
+    created do not matter: the run delivered it."""
     found = Findings()
     if card is None or card.kind not in ("task", "form"):
         found.add("moment", f"{ref} is not a task card or a form ticket",
@@ -1261,10 +1277,24 @@ def moment_rule(card, ref, moment):
         found.add("moment", f"the status is '{status}', before the {moment} moment",
                   f"Run the merged or deployed moment of cdv-notion-ticket on {ref}, which sets the status "
                   f"'{card.names['status'][moment]}'")
+    elif after is not None:
+        edited = moment_time(card.page.get("last_edited_time"))
+        if edited is None or edited <= after:
+            last = card.page.get("last_edited_time") or "an unknown time"
+            found.add("moment", f"the card was last edited at {last}, not after the {moment} event "
+                                f"({after.strftime('%Y-%m-%dT%H:%M:%SZ')}): the {moment} moment is not written",
+                      f"Run the merged or deployed moment of cdv-notion-ticket on {ref}; Notion keeps the edit time "
+                      "to the minute, so a write in the same minute as the event does not count: write it again a "
+                      "minute later")
     return found.items
 
 
 def cmd_check(args):
+    after = None
+    if args.after is not None:
+        after = moment_time(args.after)
+        if not args.moment or after is None:
+            raise Stop(USAGE, "card_contract.py check: --after takes an ISO 8601 time and goes with --moment")
     card = load_card(args.ref)
     if args.page_id and card is not None and card.id:
         print(f"page: {card.id} {card.key}".rstrip())
@@ -1278,7 +1308,7 @@ def cmd_check(args):
             say_not_whole(card)
         items = judge(card)
     if args.moment:
-        items = moment_rule(card, args.ref, args.moment) + items
+        items = moment_rule(card, args.ref, args.moment, after) + items
     if args.json:
         kept = lines_of(items)
         print(json.dumps(items[: len([k for k in kept if not k.startswith("more: ")])], ensure_ascii=False, indent=2))
@@ -1324,6 +1354,8 @@ def build_parser():
     check.add_argument("--json", action="store_true", help="the findings as a list of {rule, message, fix}")
     check.add_argument("--moment", choices=("merged", "deployed"),
                        help="also report a card whose status is before that moment (the after-PR path of a run)")
+    check.add_argument("--after", metavar="TIME",
+                       help="with --moment: the time of the merge or the deploy; a card not edited after it is reported")
     # for the card-check hook: the first line is the id and the key of the page read, so one page named
     # by its key, its url and its id is one page; and a page the call replaced, whichever page is read
     check.add_argument("--page-id", action="store_true", help=argparse.SUPPRESS)

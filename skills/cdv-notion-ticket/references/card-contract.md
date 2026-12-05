@@ -108,7 +108,11 @@ project already says who.
 
 A run that merges or deploys by itself (`after_pr.py run` of `cdv-rollout`) holds its next step until
 the card is at that moment: `card_contract.py check <card> --moment merged` (or `deployed`) reports
-the finding `moment` while the card's status is before it, whoever the card belongs to. The QA
+the finding `moment` while the card's status is before it, whoever the card belongs to. The run
+passes `--after <time>`, the time of its merge or of its tag: the finding stays while the card was
+not edited after that time, so a card already at that status before the event does not pass. Notion
+keeps a page's edit time to the minute, so a write in the same minute as the event does not count:
+write it again a minute later. The QA
 screenshots under `**Telas:**` are written when the `qa` stage ends and set no status.
 
 A card whose request another card absorbed gets the archived status and, as the first line of its

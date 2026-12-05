@@ -22,8 +22,10 @@ The card. Where `ticket_system` is `notion`, the run names its card with `--card
 (`--card none` when the pull request was opened without one). A merge owes the card its merged
 moment and a pushed tag its deployed moment, both written by `cdv-notion-ticket`: the call that
 merges, and the call that pushes the tag, print that moment as their `next:` line and exit 4, and
-every later call exits 4 at the same place until `card_contract.py check <card> --moment <moment>`
-exits 0. Then the run goes on: after the merged moment to the tag, after the deployed one to the
+every later call exits 4 at the same place until `card_contract.py check <card> --moment <moment>
+--after <the time of that event>` exits 0: the card is at that status and was edited after the
+merge or the tag (Notion keeps the edit time to the minute, so a write in the same minute as the
+event does not count). Then the run goes on: after the merged moment to the tag, after the deployed one to the
 production steps. What was done is kept in `after-pr.json` of the run's work folder, so a later call
 neither waits for the pipeline nor merges nor tags again, and the status page shows the run as
 `waiting: card` while a moment is owed. `--card-skip <reason>` goes on without the moment that is
@@ -46,6 +48,7 @@ the stop at a major bump belongs to `run`.
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -255,6 +258,7 @@ class MergePath:
             self.save()
             return False
         self.state["owed"] = moment
+        self.state["owed_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.state["event"] = event
         self.save(self.next_line())
         say(self.next_line())
@@ -264,7 +268,11 @@ class MergePath:
         moment = self.state["owed"]
         return (f"next: card - {self.state.get('event', '')}: run the merged or deployed moment of cdv-notion-ticket "
                 f"({moment}) on {self.card}, then run `after_pr.py run` again; it exits 4 until "
-                f"`card_contract.py check {self.card} --moment {moment}` exits 0")
+                f"`card_contract.py check {self.card} --moment {moment}{self.after_flag()}` exits 0")
+
+    def after_flag(self):
+        """` --after <time>` of the event the owed moment follows; empty for a file an older script left."""
+        return f" --after {self.state['owed_at']}" if self.state.get("owed_at") else ""
 
     def card_holds(self):
         """False while the card owes the moment of the last event: the check's lines, then the `next:` line."""
@@ -276,7 +284,7 @@ class MergePath:
             self.state.setdefault("skipped", {})[moment] = reason
             done = f"card: the {moment} moment of {self.card} is left unwritten: {reason}"
         else:
-            code, lines = card_check(self.root, self.card, moment)
+            code, lines = card_check(self.root, self.card, moment, self.state.get("owed_at"))
             if code != OK:
                 for line in lines:
                     say(f"card: {line}")
@@ -290,10 +298,12 @@ class MergePath:
         return True
 
 
-def card_check(root, card, moment):
-    """(exit code, lines) of `card_contract.py check <card> --moment <moment>`; a check that cannot
-    run is not a clean card."""
+def card_check(root, card, moment, after=None):
+    """(exit code, lines) of `card_contract.py check <card> --moment <moment> --after <the time the
+    moment became owed>`; a check that cannot run is not a clean card."""
     argv = [sys.executable, str(CARD_CHECK), "check", card, "--moment", moment]
+    if after:
+        argv += ["--after", after]
     try:
         proc = subprocess.run(argv, cwd=str(root), capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired) as exc:

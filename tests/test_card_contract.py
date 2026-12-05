@@ -1516,6 +1516,42 @@ class MomentTest(CardCase):
         self.assertEqual(code, 2)
         self.assertIn("--moment", err)
 
+    def test_after_holds_the_moment_until_the_card_is_edited_after_the_event(self):
+        # The status alone cannot tell the deployed moment from the merged one (both are 'Rollout'),
+        # nor a card moved there before the merge: `--after` asks for a write after the event.
+        event = "2026-12-10T15:00:40Z"
+        for moment in ("merged", "deployed"):
+            for number, (edited, expected) in enumerate({
+                    "2026-12-10T14:59:00.000Z": ["moment"],  # written before the event
+                    "2026-12-10T15:00:00.000Z": ["moment"],  # the same minute, as Notion keeps it
+                    None: ["moment"],                        # no edit time read
+                    "2026-12-10T15:01:00.000Z": [],          # written after it
+                    "2026-12-10T12:01:00.000-03:00": [],     # the same, in another zone
+            }.items(), start=1):
+                with self.subTest(moment=moment, edited=edited):
+                    page = self.new(number, status="Rollout")
+                    if edited:
+                        self.fake.pages[page]["last_edited_time"] = edited
+                    self.assertEqual(self.rules(page, "--moment", moment, "--after", event), expected)
+                    self.assertEqual(self.rules(page, "--moment", moment), [])  # without the time, the status alone
+        page = self.new(9, status="Rollout")
+        self.fake.pages[page]["last_edited_time"] = "2026-12-10T14:59:00.000Z"
+        code, out, _ = self.check(page, "--moment", "deployed", "--after", event)
+        self.assertEqual(code, 1)
+        self.assertRegex(out, r"^moment: the card was last edited at 2026-12-10T14:59:00\.000Z, not after the deployed "
+                              r"event \(2026-12-10T15:00:40Z\): the deployed moment is not written\. Run the merged or "
+                              r"deployed moment of cdv-notion-ticket on \S+; Notion keeps the edit time to the minute")
+        # A card before the moment gets the status finding, once, whatever its edit time.
+        early = self.new(10, status="Code Review")
+        self.fake.pages[early]["last_edited_time"] = "2026-12-10T15:01:00.000Z"
+        self.assertIn("the status is 'Code Review'", self.check(early, "--moment", "merged", "--after", event)[1])
+        self.assertEqual(self.rules(early, "--moment", "merged", "--after", event), ["moment"])
+        # `--after` goes with `--moment` and takes a time.
+        for flags in (("--after", event), ("--moment", "merged", "--after", "yesterday")):
+            code, _, err = self.check(page, *flags)
+            self.assertEqual(code, 2, flags)
+            self.assertIn("--after", err)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -66,7 +66,7 @@ When a pull request is opened for the card, add it to the `**PRs:**` line as `<r
 
 When the developer says the pull request merged or deployed, or a run's `after_pr.py run` exits `4` naming this moment, rewrite `**O que muda:**` as 1 to 3 items of what changed (what changed for who asked; `Fora do código:` for what depends on someone outside the code) and set the status of that event.
 
-- In a run, `card_contract.py check <card> --moment merged` (or `deployed`) is what lets the run go on: it reports the finding `moment` while the status is before that moment.
+- In a run, `card_contract.py check <card> --moment merged` (or `deployed`) is what lets the run go on: it reports the finding `moment` while the status is before that moment, and, with the `--after <time>` the run passes, while the card was not edited after the merge or the tag (Notion keeps the edit time to the minute: write the moment again a minute later when the check says so).
 - The items are rewritten in place with `--edit`: the card gains no `## Fechamento`, which the check reports on a card of this layout.
 - A card created before the contract's `since` is closed in its own layout: `## Fechamento` with 1 to 3 items, filled with `--edit` when the card already holds the heading, appended only when the card has none.
 - A manual production step is recorded as one comment on the card (what ran, when, by whom, the result) with `notion comments add <card> --body '<text>'`, and never as a change to the body. The comment stays open: the API cannot read a resolved one.
