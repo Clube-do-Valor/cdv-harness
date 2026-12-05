@@ -7,8 +7,9 @@
 `render` prints the brief: what a child on any account needs and cannot inherit - the run profile
 path, the worktree the child works in (the root the brief is rendered for, as an absolute path), the standing orders of the work folder, the role, the skill to load, the vendored references,
 the gates of the repository profile (only the tests of the touched files before a commit), the
-handoff rule, where a side finding goes, and the unattended rule. The orchestrator adds the task of
-the stage below it.
+handoff rule, where a side finding goes, and the unattended rule. The orchestrator's brief also
+holds the restart rule and the `--card` it passes to `after_pr.py run`. The orchestrator adds the
+task of the stage below it.
 `orders` writes `standing-orders.md` (the core template, `references/standing-orders.md` of this
 skill) and the `handoffs/` folder into the run's work folder; a `standing-orders.md` already there
 is kept, since it holds the rules the developer added during the run.
@@ -140,6 +141,13 @@ def render_brief(root, profile_path, run, repo, role):
             "machine sets it), and end the turn.",
             "With `none`, or when the restart fails twice, go on with the next stage in this session and say "
             "so in the status line; never end a turn to ask the developer how to continue.",
+            "After the pull request: when `after_pr` of the run profile goes past the open pull request "
+            f"(it is `{run.get('after_pr') or 'stop'}`), pass `--card <key or url>` to `after_pr.py run` on its "
+            "first call, the card the pull request links, or `--card none` when it was opened without one - "
+            f"`profile.ticket_system` is `{setting(repo, 'ticket_system') or 'none'}`, and where it is `notion` "
+            "the script exits `2` without it, before anything is merged.",
+            "After its merge and after its tag the script exits `4` and names the moment the card owes: write "
+            "it through `cdv-notion-ticket` and run the script again.",
         ]
     if role in ("builder", "builder_risk"):
         fault = run.get("fault_injection") == "true"

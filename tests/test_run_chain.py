@@ -627,6 +627,40 @@ class BriefTest(RepoCase):
                 with self.subTest(text=name, never=pattern):
                     self.assertNotRegex(text, rf"(?i){pattern}")
 
+    def test_the_orchestrator_is_told_to_pass_the_card_to_the_after_pr_path(self):
+        # `after_pr.py run` exits 2 with no `--card` where the ticket system is the card one, and
+        # nothing in a run records its card: the brief and the standing orders tell the orchestrator.
+        self.write_run()
+        orchestrator = self.render("orchestrator").stdout
+        found = self.brief_sentences(
+            orchestrator, r"`--card <key or url>`", r"`after_pr\.py run`", r"first call", r"`--card none`",
+            r"`profile\.ticket_system` is `none`", r"`notion`", r"exits `2`", r"before anything is merged",
+        )
+        self.assertRegex(found[0], r"it is `stop`")  # the run profile's own `after_pr`, `stop` when absent
+        self.brief_sentences(orchestrator, r"exits `4`", r"moment the card owes", r"`cdv-notion-ticket`", r"run the script again")
+        # The repository's ticket system and the run's answer are printed as they are.
+        self.write_repo_profile(text=ROLE_PROFILE + "ticket_system: notion\n")
+        self.write_run(VALID_RUN + 'after_pr: merge-when-green\nafter_pr_sentence: "merge it when green"\n')
+        orchestrator = self.render("orchestrator").stdout
+        self.brief_sentences(orchestrator, r"it is `merge-when-green`", r"`profile\.ticket_system` is `notion`")
+        # Only the orchestrator runs the merge path: no other brief names the flag.
+        for role in ALL_ROLES:
+            if role != "orchestrator":
+                with self.subTest(role=role):
+                    self.assertNotIn("--card", self.render(role).stdout)
+        orders = " ".join(ORDERS_TEMPLATE.read_text().split())
+        rule = re.search(r"\*\*The merge path waits for the card\.\*\*(.*?)(?= ## |$)", orders)
+        self.assertIsNotNone(rule)
+        rule = rule.group(1)
+        self.assertRegex(rule, r"orchestrator passes `--card <key or url>` to `after_pr\.py run` on its first call")
+        self.assertRegex(rule, r"`--card none`")
+        self.assertRegex(rule, r"`profile\.ticket_system` is `notion` the script exits `2` without it, before anything is merged")
+        self.assertRegex(rule, r"exits `4`.{0,80}`cdv-notion-ticket`.{0,40}runs the script again")
+        # The script still behaves as those texts say.
+        after_pr = (REPO_ROOT / "skills" / "cdv-rollout" / "scripts" / "after_pr.py").read_text()
+        self.assertIn('"--card"', after_pr)
+        self.assertIn("pass `--card <key or url>`", after_pr)
+
     def test_run_flag_after_the_subcommand_is_accepted(self):
         # Two run profiles under the root: without `--run` both scripts refuse, so an output that
         # matches the `--run`-first one proves the flag after the subcommand was read.

@@ -52,6 +52,12 @@ every new child read them from here.
 12. **The run lives in its worktree.** The orchestrator and every child work in the run's worktree,
    the path each brief names (`Worktree:`): a child is started from there, with no isolation of its
    own, and nobody builds in the main checkout or in another repository's checkout.
+13. **The merge path waits for the card.** When the run goes past the open pull request, the
+   orchestrator passes `--card <key or url>` to `after_pr.py run` on its first call, the card the
+   pull request links, or `--card none` when it was opened without one: where
+   `profile.ticket_system` is `notion` the script exits `2` without it, before anything is merged.
+   After its merge and after its tag the script exits `4` and names the moment the card owes: the
+   orchestrator writes it through `cdv-notion-ticket` and runs the script again.
 
 ## Added during the run
 
