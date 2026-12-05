@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
-"""Watch the CI pipeline of a branch until it ends, through the repository's PR client.
+"""Watch the CI pipeline of a branch, or of a tag, until it ends, through the repository's PR client.
 
-    watch_pipeline.py --branch <branch> [--timeout <seconds>] [--interval <seconds>]
-                      [--commit <sha>] [--root <repo>]
+    watch_pipeline.py (--branch <branch> | --tag <tag>) [--timeout <seconds>] [--interval <seconds>]
+                      [--commit <sha>] [--remote <name>] [--root <repo>]
 
 The client is `profile.pr_cli`: `gh` (GitHub Actions: `gh run list`, `gh run view --json jobs`), or a
 client whose `--help` lists a `pipelines` command (the bundled Bitbucket client: `pipelines
---branch`, `pipelines --steps <build>`). Only the runs of `--commit` count (default: `git rev-parse
-HEAD` in the root; with no git, the newest run). The last line printed is the status:
-`green: ...`, `red: <failed step>`, or `timeout: ...`.
+--branch`, `pipelines --tag`, `pipelines --steps <build>`).
+
+With `--branch`, only the runs of `--commit` count. With no `--commit` it is the head of the branch
+on the remote (`git ls-remote <remote> refs/heads/<branch>`, remote `origin` by default), never the
+HEAD of the folder the script runs in: that folder may sit on another branch or behind the push.
+When the remote cannot be asked or does not hold the branch, the newest run of the branch counts.
+With `--tag`, the run whose ref is that tag counts (and `--commit`, when given, narrows it).
+
+A run's own result decides: a step that ended `SKIPPED` or `NOT_RUN` in a successful run is not a
+failure, and the step a red line names is one that ended `FAILED` or `ERROR`. The last line printed
+is the status: `green: ...`, `red: <failed step>`, or `timeout: ...`.
 
 Exit 0 green, 1 red (the line names the failed step), 2 the client is not set, is not a command that
-exists, or has no pipelines command, 3 no terminal state before --timeout.
+exists, or has no pipelines command, 3 no terminal state (or no run at all) before --timeout.
 """
 
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -30,6 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cdv-kickoff" / "sc
 from run_common import repo_profile, setting  # noqa: E402
 
 GREEN, RED, NO_CLIENT, TIMEOUT = 0, 1, 2, 3
+FAILED_STEP_RESULTS = ("FAILED", "ERROR")
 
 
 class WatchError(Exception):
@@ -51,12 +61,22 @@ def call(argv, root):
     return proc.stdout
 
 
-def head_commit(root):
+def remote_head(root, remote, branch):
+    """The commit `branch` points at on the remote, asked of the remote itself; None when it cannot
+    be asked or does not hold the branch. Never the local HEAD, nor the local remote-tracking ref."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     try:
-        proc = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(root), capture_output=True, text=True, timeout=30)
-    except OSError:
+        proc = subprocess.run(["git", "ls-remote", remote, f"refs/heads/{branch}"], cwd=str(root),
+                              capture_output=True, text=True, timeout=60, env=env)
+    except (OSError, subprocess.TimeoutExpired):
         return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == f"refs/heads/{branch}":
+            return parts[0]
+    return None
 
 
 def same_commit(a, b):
@@ -70,9 +90,10 @@ class GitHub:
     def __init__(self, argv, root):
         self.argv, self.root = argv, root
 
-    def poll(self, branch, commit):
+    def poll(self, ref, commit, tag=False):
+        # A run a tag push started carries the tag's name as its head branch, so `--branch` finds it.
         fields = "databaseId,headSha,status,conclusion,workflowName"
-        runs = json.loads(call(self.argv + ["run", "list", "--branch", branch, "--limit", "20", "--json", fields], self.root) or "[]")
+        runs = json.loads(call(self.argv + ["run", "list", "--branch", ref, "--limit", "20", "--json", fields], self.root) or "[]")
         if not runs:
             return None, "no run yet"
         sha = commit or runs[0].get("headSha", "")
@@ -108,15 +129,20 @@ class Pipelines:
     def __init__(self, argv, root):
         self.argv, self.root = argv, root
 
-    def poll(self, branch, commit):
+    def poll(self, ref, commit, tag=False):
         runs = []
-        for line in call(self.argv + ["pipelines", "--branch", branch], self.root).splitlines():
+        for line in call(self.argv + ["pipelines", "--tag" if tag else "--branch", ref], self.root).splitlines():
             parts = line.split()
             if len(parts) < 3 or not parts[0].startswith("#"):
                 continue
             state = parts[1]
             result = parts[2] if state == "COMPLETED" and len(parts) >= 5 else ""
-            runs.append({"build": parts[0][1:], "state": state, "result": result, "commit": parts[-1]})
+            runs.append({"build": parts[0][1:], "state": state, "result": result, "commit": parts[-1],
+                         "ref": parts[-2] if len(parts) >= 4 else ""})
+        if tag:  # the pipeline whose ref is the tag, whatever else the client listed
+            runs = [r for r in runs if r["ref"] == ref]
+            if not runs:
+                return None, f"no run yet for the tag {ref}"
         if not runs:
             return None, "no run yet"
         sha = commit or runs[0]["commit"]
@@ -137,7 +163,8 @@ class Pipelines:
             return "step unknown"
         for line in out.splitlines():
             fields = line.split("\t")
-            if len(fields) >= 3 and fields[1] and fields[1] != "SUCCESSFUL" and fields[0] == "COMPLETED":
+            # `SKIPPED` and `NOT_RUN` are steps that did not run, before or after the one that failed.
+            if len(fields) >= 3 and fields[1].strip() in FAILED_STEP_RESULTS:
                 return fields[2].strip()
         return "step unknown"
 
@@ -162,10 +189,13 @@ def pick_client(root):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="watch_pipeline.py", description=__doc__.splitlines()[0])
-    parser.add_argument("--branch", required=True)
+    ref = parser.add_mutually_exclusive_group(required=True)
+    ref.add_argument("--branch", help="watch the pipeline of this branch")
+    ref.add_argument("--tag", help="watch the pipeline whose ref is this tag")
     parser.add_argument("--timeout", type=float, default=1800.0, help="seconds before giving up (default 1800)")
     parser.add_argument("--interval", type=float, default=30.0, help="seconds between two reads (default 30)")
-    parser.add_argument("--commit", help="the commit whose runs count (default: HEAD of the root)")
+    parser.add_argument("--commit", help="the commit whose runs count (default: the branch's head on the remote)")
+    parser.add_argument("--remote", default="origin", help="the remote asked for the branch's head (default origin)")
     parser.add_argument("--root", default=".")
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
@@ -174,12 +204,14 @@ def main(argv=None):
     except WatchError as error:
         print(f"watch_pipeline.py: {error}", file=sys.stderr)
         return NO_CLIENT
-    commit = args.commit or head_commit(root)
+    commit = args.commit
+    if not commit and args.branch:
+        commit = remote_head(root, args.remote, args.branch)
     deadline = time.monotonic() + args.timeout
     last = None
     while True:
         try:
-            code, line = client.poll(args.branch, commit)
+            code, line = client.poll(args.tag or args.branch, commit, tag=bool(args.tag))
         except (WatchError, ValueError, subprocess.TimeoutExpired) as error:
             code, line = None, f"read failed: {error}"
         if line != last:

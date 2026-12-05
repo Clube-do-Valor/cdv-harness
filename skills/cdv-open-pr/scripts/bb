@@ -23,7 +23,8 @@ Default destination branch of `pr create`: `default_branch` in .claude/harness/p
                                                prints the merge commit; exit 1 when the PR is not mergeable
   bb pr comment N (--body TEXT | --body-file F)
   bb mention NAME                              the @{account_id} markup that mentions NAME in a description
-  bb pipelines [--branch BRANCH]
+  bb pipelines [--branch BRANCH]               newest runs: #N STATE [RESULT] ref commit per line
+  bb pipelines --tag TAG                       the runs whose ref is the tag TAG, among the 50 newest
   bb pipelines --steps N                       steps of build N: STATE<tab>RESULT<tab>name per line
 
 `create` sends close_source_branch and the repository's default reviewers minus yourself (the API
@@ -257,7 +258,7 @@ def main() -> None:
     sub.add_parser('whoami')
     p = sub.add_parser('auth'); p.add_argument('action', choices=['login', 'status', 'logout'])
     p = sub.add_parser('mention'); p.add_argument('name')
-    p = sub.add_parser('pipelines'); p.add_argument('--branch'); p.add_argument('--steps', metavar='BUILD')
+    p = sub.add_parser('pipelines'); p.add_argument('--branch'); p.add_argument('--tag'); p.add_argument('--steps', metavar='BUILD')
     pr = sub.add_parser('pr').add_subparsers(dest='action', required=True)
     p = pr.add_parser('for-branch'); p.add_argument('branch', nargs='?')
     p = pr.add_parser('create')
@@ -290,8 +291,14 @@ def main() -> None:
             result = (step['state'].get('result') or {}).get('name', '')
             print(f"{step['state']['name']}\t{result}\t{step.get('name', '')}")
     elif args.cmd == 'pipelines':
-        query = '?sort=-created_on&pagelen=5' + (f'&target.branch={args.branch}' if args.branch else '')
-        for run in call('GET', f'/pipelines/{query}').get('values', []):
+        if args.tag:  # a tag's runs are picked by their ref among the newest, like `--steps` picks a build
+            found = call('GET', '/pipelines/?sort=-created_on&pagelen=50').get('values', [])
+            found = [r for r in found if (r.get('target') or {}).get('ref_type') in ('tag', 'annotated_tag')
+                     and r['target'].get('ref_name') == args.tag]
+        else:
+            query = '?sort=-created_on&pagelen=5' + (f'&target.branch={args.branch}' if args.branch else '')
+            found = call('GET', f'/pipelines/{query}').get('values', [])
+        for run in found:
             result = (run['state'].get('result') or {}).get('name', '')
             print(f"#{run['build_number']} {run['state']['name']} {result} {run['target'].get('ref_name', '')} {run['target']['commit']['hash'][:9]}")
     elif args.action == 'for-branch':
