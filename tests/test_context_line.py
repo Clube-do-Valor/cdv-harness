@@ -230,6 +230,16 @@ class ContextLineTest(HarnessTestCase):
         brief = CHILD_PROMPT.replace("Role: `builder`", "Role: `orchestrator`").replace("role `builder`", "role `orchestrator`")
         self.session(300000, prompt=brief)
         self.assertSays(self.fire(session_id="o"), "write `handoffs/orchestrator-NN.md`")
+        # The role line written plain, with no backticks, reads the same: a first message that holds
+        # only the standing orders, the role and an orchestrator's handoff file is a child's.
+        plain = (f"Act as the review child of this run.\n\nRole: reviewer\n\nStanding orders: {ORDERS}\n"
+                 "Start from .specs/features/billing/handoffs/orchestrator-03.md.\n")
+        self.session(300000, prompt=plain)
+        proc = self.fire(session_id="plain-child")
+        self.assertSays(proc, "commit what is done", "and stop")
+        self.assertNotIn("restart", proc.stderr)
+        self.session(300000, prompt=plain.replace("Role: reviewer", "Role:  orchestrator"))
+        self.assertSays(self.fire(session_id="plain-orchestrator"), "write `handoffs/orchestrator-NN.md`")
         # A prompt that names the standing orders and nothing else is told what a child is told.
         self.session(300000, prompt=f"Read {ORDERS} and build slice S3.")
         self.assertSays(self.fire(session_id="bare"), "and stop")

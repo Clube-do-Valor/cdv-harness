@@ -11,7 +11,7 @@ The size is the input of the last request the transcript records: `input_tokens`
 `profile.context_line` (default 300000) the hook exits 2 with one message on stderr, which the host
 shows the model beside the tool result: commit, write the handoff file and stop (a child), or write
 the handoff file and restart with a fresh context (an orchestrator: a first prompt that says
-``Role: `orchestrator` `` or, with no role line, names a `handoffs/orchestrator-NN.md` file).
+``Role: `orchestrator` ``, with or without the backticks, or, with no role line, names a `handoffs/orchestrator-NN.md` file).
 
 Given once in a session, the message is given again only after another 50,000 tokens. What was said
 is kept in `<cache>/cdv-harness/context-line/<session>.json` (`$XDG_CACHE_HOME`, else `~/.cache`); a
@@ -39,7 +39,7 @@ SILENT, SAY = 0, 2
 DEFAULT_LINE = 300000
 REPEAT_AFTER = 50000
 ORDERS = re.compile(r"standing-orders\.md")
-ROLE = re.compile(r"(?m)^Role: `([a-z_]+)`")
+ROLE = re.compile(r"(?m)^Role:[ \t]*`?([a-z_]+)`?")  # with or without the backticks
 ORCHESTRATOR_HANDOFF = re.compile(r"handoffs/orchestrator-\d+\.md")
 USAGE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 HEAD_LINES = 2000        # where the first prompt is looked for
