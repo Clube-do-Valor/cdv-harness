@@ -2576,8 +2576,12 @@ def checkout_line(path):
     (as last fetched: the doctor never fetches), else None."""
     try:
         main, _blocks, default, base = worktree_repo(path)
-    except HarnessError as exc:
-        return f"checkout {path}: {exc}"
+        return checkout_state(main, default, base)
+    except HarnessError as exc:  # a checkout git cannot read is one line: the next ones are still checked
+        return f"checkout {path}: {' '.join(str(exc).split())[:300]}"
+
+
+def checkout_state(main, default, base):
     if base is None:
         return f"checkout {main}: no {default} branch to compare with"
     branch = git(main, "symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.decode().strip()

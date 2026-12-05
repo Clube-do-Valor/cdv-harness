@@ -353,6 +353,24 @@ class DoctorTest(MachineCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn(f"checkout {missing}", result.stdout)
 
+    def test_a_broken_checkout_is_one_line_and_the_next_ones_are_still_checked(self):
+        self.machine(ALL_HOST_KEYS + f"config_dirs:\n  - {self.tmp / 'claude-empty'}\n")
+        # A checkout whose HEAD names a branch with no commit: git cannot count from it.
+        unborn = self.consumer_with_lock("unborn", "v0.1.0")
+        self.git(unborn, "checkout", "-q", "--orphan", "nothing-yet")
+        behind = self.consumer_with_lock("behind", "v0.1.0")
+        self.advance_remote(behind, "v0.2.0")
+        self.consumers(unborn, behind)
+        result = self.doctor()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        lines = self.lines(result)
+        broken = [line for line in lines if line.startswith(f"checkout {unborn}: ")]
+        self.assertEqual(len(broken), 1, result.stdout + result.stderr)
+        self.assertNotIn("\n", broken[0])
+        # The checkouts listed after it and the config dirs are still checked.
+        self.assertTrue([line for line in lines if str(behind) in line and "1 commits behind origin/main" in line], result.stdout)
+        self.assertTrue([line for line in lines if line.startswith("config dir ") and "claude-empty" in line], result.stdout)
+
     # Criterion 5 ----------------------------------------------------------------------------
 
     def test_names_a_config_dir_that_lacks_a_user_hook(self):
