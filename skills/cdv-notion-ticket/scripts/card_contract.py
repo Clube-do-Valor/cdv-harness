@@ -9,18 +9,19 @@
 works out what kind of card it is (task card, form ticket, project page, or not a card), which
 moment its status puts it in, and prints one line per rule it breaks:
 `<rule>: <what is wrong>. <what to write>`. Nothing is printed for a clean card, a page that is not
-a card, a card created before the pattern's start day or a card of someone else, unless
-`--body-replaced` says the write just replaced its whole body.
+a card, a card created before the pattern's start day that does not open on `## Resumo`, or a card
+of someone else, unless `--body-replaced` says the write just replaced its whole body.
 
 `--moment merged` (or `deployed`) is what a run's after-PR path asks after its merge or its deploy:
 it adds the finding `moment` while the card's status is before that moment, whoever the card
 belongs to and whenever it was created, and for a page that is not a task card or a form ticket.
 
-A task card has two layouts, told apart by the day it was created. One created on or after `since`
-opens on `## Resumo` and keeps `## Pedido` and `## Entrega` inside the toggle `Para o agente`. One
-created before `since` is held to the layout it was written in (`## Pedido`, `## Entrega`,
-`## Fechamento`), and never to the new one; before `old_layout_since`, the day the pattern
-started, it is not judged at all.
+A task card has two layouts. One created on or after `since` opens on `## Resumo` and keeps
+`## Pedido` and `## Entrega` inside the toggle `Para o agente`. One created before `since` and left
+as it was is held to the layout it was written in (`## Pedido`, `## Entrega`, `## Fechamento`), and
+never to the new one; before `old_layout_since`, the day the pattern started, it is not judged at
+all. One created before `since` whose first line is `## Resumo` was rewritten: it is held to the new
+layout, whatever day it was created.
 
 A page whose body the client could not read whole (the read is marked `truncated`) has its properties
 judged and nothing of its body judged, pinned or compared; one line on stderr says so, and it is not a
@@ -695,14 +696,24 @@ def created_before(card, day):
     return when.date() < datetime.date.fromisoformat(day)
 
 
+def opens_on_resumo(card):
+    """True for a task card whose first line is `## Resumo`: whenever it was created, it was written
+    in, or rewritten to, the layout a person reads."""
+    first = next((line for line in card.lines if line.strip()), None)
+    return card.kind == "task" and first is not None and is_h2(first, "Resumo")
+
+
 def before_the_pattern(card):
-    """True for a card created before either layout started: it is not judged."""
+    """True for a card created before either layout started and never rewritten: it is not judged."""
+    if opens_on_resumo(card):
+        return False
     return created_before(card, min(card.names["since"], card.names["old_layout_since"]))
 
 
 def in_new_layout(card):
-    """True for a card created on or after `since`: it is held to the layout that opens on `## Resumo`."""
-    return not created_before(card, card.names["since"])
+    """True for a card held to the layout that opens on `## Resumo`: one created on or after `since`,
+    and an older one that already opens on it. An older card left as it was keeps its layout."""
+    return not created_before(card, card.names["since"]) or opens_on_resumo(card)
 
 
 def me():

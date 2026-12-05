@@ -16,10 +16,12 @@ open status). A machine replaces a default with a key of the same role under `ca
 `~/.config/cdv-notion/config.json`, for example `{"card": {"status": {"pull_request_open": "Em revisão"}}}`.
 
 The map holds two days. `since` is the day the layout below starts: a task card created on or after
-it opens on `## Resumo`. A task card created before `since` is held to the layout it was written in
-([The layout before `since`](#the-layout-before-since)) and never to the one below.
+it opens on `## Resumo`. A task card created before `since` and left as it was is held to the layout
+it was written in ([The layout before `since`](#the-layout-before-since)) and never to the one below.
 `old_layout_since` is the day the pattern started: a card created before both days is never judged,
-unless a write replaces its whole body.
+unless a write replaces its whole body. A task card created before `since` whose first line is
+`## Resumo` was rewritten: it is held to the layout below, whatever day it was created, before
+`old_layout_since` too.
 
 ## The three kinds of card
 
@@ -243,7 +245,7 @@ findings as a list of objects with `rule`, `message` and `fix`.
 
 | Exit | Meaning |
 | --- | --- |
-| `0` | the card is clean, is not a card, was created before both `since` and `old_layout_since`, or names people none of whom is this machine's person (unless `--body-replaced`) |
+| `0` | the card is clean, is not a card, was created before both `since` and `old_layout_since` and does not open on `## Resumo`, or names people none of whom is this machine's person (unless `--body-replaced`) |
 | `1` | findings |
 | `2` | the command, or the settings file, is wrong |
 | `3` | no usable Notion token (`notion auth login`) |
@@ -278,6 +280,12 @@ layout above: in progress owes `## Pedido`, `## Entrega` with `**Objetivo:**` (o
 body; merged, deployed and done owe the summary, and `## Fechamento` with 1 to 3 items when the card
 has a pull request. No command prints its skeleton; a card is moved to the layout above only by a
 rewrite the developer asked for.
+
+The first line of the card tells the two apart. A card created before `since` whose first line is
+`## Resumo` is held to the layout above and to nothing of this section: it owes no `**Objetivo:**`
+and no `## Fechamento`, and each of them is the finding `old-layout` there. A `## Resumo` further
+down the card, below a note or inside the words of who asked, moves nothing: the card keeps this
+section's rules.
 
 The first check of a card pins its request zone (the text from `## Pedido` to `## Entrega`, inside
 the toggle or not, or the request toggle of a project) as a digest under the client's cache directory, never as text. A later

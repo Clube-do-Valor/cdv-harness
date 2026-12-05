@@ -1405,7 +1405,7 @@ class ReaderLayoutTest(CardCase):
         old_body, new_body = full_task(prs=None, closing=0), reader_card(prs=None)
         cases = {
             "old layout, the day before": (old_body, day_before, []),
-            "new layout, the day before": (new_body, day_before, ["objective"]),
+            "new layout, the day before": (new_body, day_before, []),  # rewritten: it opens on `## Resumo`
             "old layout, on the day": (old_body, on_the_day, ["reader-zone", "problem", "agent-toggle", "old-layout", "what-changes"]),
             "new layout, on the day": (new_body, on_the_day, []),
         }
@@ -1418,6 +1418,49 @@ class ReaderLayoutTest(CardCase):
         no_closing = self.add(cf.task(11, full_task(closing=0), created=day_before, **merged))
         self.assertEqual(self.rules(no_closing), ["closing"])  # the old layout still owes its closing
         self.assertEqual(self.rules(self.add(cf.task(12, reader_card(), created=on_the_day, **merged))), [])
+
+    def test_a_card_created_before_since_that_opens_on_resumo_is_held_to_the_new_layout(self):
+        since = cf.contract()["names"]["since"]
+        eve = (datetime.date.fromisoformat(since) - datetime.timedelta(days=1)).isoformat()
+        old = dict(created=f"{eve}T23:59:59.000Z")
+        merged = dict(status="Rollout", pr=PR_URL, summary=SUMMARY)
+        rewritten = self.add(cf.task(1, reader_card(), **old, **merged))
+        self.assertEqual(self.rules(rewritten), [])  # complete in the new layout: no closing, no objective owed
+        blank_first = self.add(cf.task(2, "\n\n" + reader_card(prs=None), **old))
+        self.assertEqual(self.rules(blank_first), [])
+        closing = self.add(cf.task(3, reader_card() + "\n" + fechamento(), **old, **merged))
+        self.assertEqual(self.rules(closing), ["old-layout"])
+        self.assertIn("`## Fechamento`", self.check(closing)[1])
+        half = self.add(cf.task(4, resumo(changes=None) + request() + entrega(prs=None), **old))
+        self.assertEqual(self.rules(half), ["agent-toggle", "old-layout", "what-changes"])
+        # Left as it was: the layout it was written in, with its closing.
+        untouched = self.add(cf.task(5, full_task(), **old, **merged))
+        self.assertEqual(self.rules(untouched), [])
+        self.assertEqual(self.rules(self.add(cf.task(6, full_task(closing=0), **old, **merged))), ["closing"])
+        # `## Resumo` somewhere on the card, but not first: still the layout it was written in.
+        below = self.add(cf.task(7, full_task(prs=None, closing=0) + "\n" + resumo(), **old))
+        self.assertEqual(self.rules(below), [])
+        noted = self.add(cf.task(8, "Uma nota solta.\n\n" + reader_card(prs=None), **old))
+        self.assertEqual(self.rules(noted), ["objective"])
+        theirs = self.add(cf.task(9, "## Pedido\n\n## Resumo\n\nO resumo de quem pediu.\n\n" + entrega(prs=None), **old))
+        self.assertEqual(self.rules(theirs), [])
+        # A project of the owner: no requester is owed once the card is in the new layout.
+        project = uid(0x8002)
+        self.assertEqual(self.rules(self.add(cf.task(10, reader_card(prs=None), requester=(), project=project, **old))), [])
+
+    def test_a_card_older_than_the_pattern_is_judged_only_when_it_opens_on_resumo(self):
+        ancient = dict(created="2026-10-31T23:59:00.000Z")  # before `old_layout_since` of this case
+        self.assertClean(self.add(cf.task(1, full_task(prs=None, closing=0).replace("**Objetivo:**", "**Meta:**"), **ancient)))
+        self.assertClean(self.add(cf.task(2, "Uma nota solta.\n\n" + resumo(changes=None), **ancient)))
+        rewritten = self.add(cf.task(3, reader_card(prs=None), **ancient))
+        self.assertClean(rewritten)
+        broken = self.add(cf.task(4, reader_card(changes=None, prs=None) + "\n" + fechamento(), **ancient))
+        self.assertEqual(self.rules(broken), ["old-layout", "what-changes"])
+        self.assertEqual(self.rules(broken, "--body-replaced"), ["old-layout", "what-changes"])
+        other = self.add(cf.task(5, reader_card(changes=None, prs=None), assignee=(BRUNO,), **ancient))
+        self.assertClean(other)  # someone else's card is still theirs
+        form = self.add(cf.task(6, "## Resumo\n\nO formulário.\n", email="ana@example.com", status="Code Review", **ancient))
+        self.assertClean(form)  # a form ticket has no such layout
 
     def test_a_machine_moves_since_and_a_card_before_both_days_is_not_judged(self):
         self.settings({"me": ME, "card": {"since": "2026-11-10", "old_layout_since": cf.SINCE}})
