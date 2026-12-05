@@ -362,33 +362,43 @@ class TlcSpecLeanCitationTest(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
-# The release this branch carries (plan S9, Landing doors 1, 2 and 6): what its changelog names.
-PREVIOUS_TAG_COMMIT = "dd60469"  # v0.4.0, the commit the release branch was cut from
-NEW_RUN_PROFILE_KEYS = ["after_pr", "after_pr_sentence", "approved_by"]
+# The release this branch carries (v0.6.0): what its changelog names.
+PREVIOUS_TAG = "v0.5.0"
+PREVIOUS_TAG_COMMIT = "ab288bc"  # v0.5.0, the commit the release branch was cut from
+NEW_RUN_PROFILE_KEYS = []
 NEW_PROFILE_KEYS = [
-    "pr_reviewers",
-    "wait_tool",
-    "restart_tool",
-    "worktree_tool",
-    "qa_browser_cmd",
-    "worktree_setup_script",
-    "qa_stack_script",
-    "rollout_tag_pattern",
-    "rollout_tag_bump",
+    "config_dirs",
+    "launch_tool",
+    "context_line",
+    "cmd_local_stack",
+    "voice_guide",
 ]
-RENAMED_PROFILE_KEYS = {"qa_side_stack_script": "qa_stack_script"}
+RENAMED_PROFILE_KEYS = {}
 NEW_COMMANDS = [
-    "`harness away",
-    "`harness worktrees",
-    "`bb pr merge",
-    "`prod-write",
-    "`brief.py orders`",
-    "`away.py`",
-    "`after_pr.py",
-    "`qa_gallery.py",
-    "`harness-age`",
-    "`runs.json`",
-    "`runs.html`",
+    "`harness doctor",
+    "`harness worktrees --docker`",
+    "`harness sync --user`",
+    "`checkout-fresh`",
+    "`context-line`",
+    "`run_place.py`",
+    "`qa_report.py upload`",
+    "`card_contract.py check --moment merged|deployed`",
+    "`--card <key or url>`",
+    "`--card-skip <reason>`",
+    "`after-pr.json`",
+    "`bb pipelines --tag <tag>`",
+    "`--tag <tag>`",
+    "`--remote`",
+    "`~/.config/cdv-harness/machine.yaml`",
+    "`old_layout_since`",
+    "`repositories`",
+]
+# What each breaking entry of the release names, one list per entry.
+BREAKING_CHANGES = [
+    ["`## Resumo`", "`Para o agente`", "`**Objetivo:**`", "`## Fechamento`", "`since`", "`old_layout_since`",
+     "whose first line is `## Resumo`"],
+    ["`harness-age`", "`checkout-fresh`", "`harness sync --user`"],
+    ["`after_pr.py run`", "`--card <key or url>`", "exits `4`", "`profile.ticket_system` is `notion`"],
 ]
 DEPENDENCY_FILES = re.compile(r"(^|/)(requirements[^/]*\.txt|pyproject\.toml|package\.json|setup\.py|setup\.cfg|Pipfile)$")
 
@@ -442,35 +452,51 @@ class ReleaseTest(unittest.TestCase):
     maxDiff = None
 
     def release_text(self):
-        """The entries above `## v0.4.0`: `## Unreleased` until the tag, `## v0.5.0` once `release`
+        """The entries above `## v0.5.0`: `## Unreleased` until the tag, `## v0.6.0` once `release`
         has cut the heading."""
         sections = changelog_sections()
         headings = [h for h, _ in sections]
-        self.assertIn("v0.4.0", headings)
-        return "".join(body for _, body in sections[: headings.index("v0.4.0")])
+        self.assertIn(PREVIOUS_TAG, headings)
+        return "".join(body for _, body in sections[: headings.index(PREVIOUS_TAG)])
 
     def test_changelog_names_the_breaking_change_and_every_new_key(self):
         headings = [h for h, _ in changelog_sections()]
         # Every shipped tag has its own heading, newest first, under `## Unreleased`.
         tagged = [h for h in headings if h.startswith("v")]
         self.assertEqual(headings[0], "Unreleased")
-        self.assertEqual(tagged[-5:], ["v0.4.0", "v0.3.0", "v0.2.1", "v0.2.0", "v0.1.0"])
+        self.assertEqual(tagged[-6:], ["v0.5.0", "v0.4.0", "v0.3.0", "v0.2.1", "v0.2.0", "v0.1.0"])
+        # Above the previous tag: `## Unreleased` alone, or over the one heading `release` cut from it.
+        self.assertIn(tagged[:-6], ([], ["v0.6.0"]))
         self.assertEqual(len(headings), len(set(headings)))
         sections = dict(changelog_sections())
         self.assertIn("**The card contract:**", sections["v0.4.0"])
         self.assertIn("**New skill `cdv-notion`:**", sections["v0.4.0"])
         self.assertIn("**New skill `cdv-kickoff`:**", sections["v0.3.0"])
         self.assertNotIn("**New skill `cdv-kickoff`:**", sections["v0.4.0"])
+        # The previous release keeps its own entries, and this one does not repeat them.
+        self.assertIn("**Breaking - one verification round:**", sections["v0.5.0"])
+        self.assertIn("**Away mode:**", sections["v0.5.0"])
 
         text = self.release_text()
+        self.assertNotIn("**Away mode:**", text)
         entries = [line for line in text.splitlines() if line.startswith("- ")]
         breaking = [line for line in entries if line.startswith("- **Breaking")]
-        # The breaking change to verification: one round on every track.
-        self.assertTrue(
-            any(re.search(r"verification", e) and "`verify_rounds: 1`" in e and "every track" in e for e in breaking),
-            breaking,
-        )
-        self.assertRegex(text, r"track `urgent`")
+        # The breaking changes come first, and each names what a consumer meets.
+        self.assertEqual(entries[: len(breaking)], breaking)
+        self.assertEqual(len(breaking), len(BREAKING_CHANGES))
+        for names in BREAKING_CHANGES:
+            with self.subTest(breaking=names[0]):
+                self.assertTrue(any(all(name in e for name in names) for e in breaking), names)
+        # The day the card layout starts is the one the contract ships.
+        contract = json.loads((REPO_ROOT / "skills/cdv-notion-ticket/scripts/card-contract.json").read_text())
+        for day in ("since", "old_layout_since"):
+            self.assertIn(f"`{contract['names'][day]}`", breaking[0])
+        # What a consumer does after the sync is said in one entry.
+        after = [e for e in entries if e.startswith("- **After `harness sync`")]
+        self.assertEqual(len(after), 1)
+        for name in ("`cmd_local_stack`", "`harness sync <tag> --user`", "`~/.config/cdv-harness/machine.yaml`", "`harness doctor`"):
+            self.assertIn(name, after[0])
+
         def named(key):  # `key` or `key: <values>`
             return re.search(r"`" + re.escape(key) + r"(`|:)", text)
 
