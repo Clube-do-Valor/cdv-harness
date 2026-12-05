@@ -10,6 +10,10 @@ after-PR keys (`after_pr`, `after_pr_sentence`, `approved_by`; absent = `stop` a
 optional role lines `role_<role>: <account> <model alias> <effort>` that win over the repository
 profile's line for this run. No other key is accepted. An `after_pr` other than `stop` needs
 `after_pr_sentence`, and is refused with `approved_by: judge`.
+
+It also refuses a private key (`voice_guide`) set in the committed `profile.yaml` of the repository
+the run belongs to: one line naming that file and the line, exit 1. The same key in the machine
+file or in `profile.local.yaml` is accepted.
 """
 
 import argparse
@@ -35,6 +39,9 @@ from run_common import (  # noqa: E402
     STAGES,
     TEXT,
     parse_lines,
+    private_key_line,
+    private_key_problems,
+    profile_root,
 )
 
 
@@ -155,8 +162,14 @@ def main(argv=None):
     problems = validate_text(text)
     for problem in problems:
         print(f"{path}:{problem}")
-    if problems:
-        print(f"run_profile: {len(problems)} problem(s) in {path}", file=sys.stderr)
+    # A private key in the committed profile of the repository the run belongs to (the one holding
+    # the run profile, else the one the command runs in) is a problem of the run too.
+    root = profile_root(path.parent) or profile_root(Path.cwd())
+    private = private_key_problems(root) if root else []
+    for found in private:
+        print(private_key_line(*found))
+    if problems or private:
+        print(f"run_profile: {len(problems) + len(private)} problem(s) in {path}", file=sys.stderr)
         return INVALID
     print(f"run_profile: {path} is valid")
     return OK

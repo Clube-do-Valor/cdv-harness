@@ -197,6 +197,10 @@ variables:
     type: string
     required: false
     description: Command that restarts the queue workers after code changes.
+  cmd_local_stack:
+    type: string
+    required: false
+    description: Command that brings the local stack up (the app's containers and its database), run from the repository root; a session whose local probe fails because a container or the database is down runs it and probes again; default `none` - the session says which service is down.
   worktree_runner:
     type: string
     required: false
@@ -423,6 +427,10 @@ variables:
     type: list
     required: false
     description: The Claude config dirs of this machine (for example `~/.claude`), where `harness sync --user` installs the user hooks; `harness doctor` names each one that lacks a user hook of the core; belongs in the machine settings file.
+  voice_guide:
+    type: string
+    required: false
+    description: Path of the developer's own guide to how they write in chat (greeting, length, bold, how a list and a title look), read before any Slack draft is written; private - it belongs in the machine settings file (or the local profile file), and `harness sync` and `run_profile.py validate` refuse it in a repository's profile.yaml; default `none` - a draft takes its voice from the developer's last messages.
 
 families:
   account_:

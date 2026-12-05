@@ -242,6 +242,39 @@ def repo_profile(root):
     return values
 
 
+# Keys that hold something private to one developer (the voice guide is written from their own
+# messages): accepted in the machine file and in `profile.local.yaml`, refused in a repository's
+# committed `profile.yaml` by `run_profile.py validate` and by `harness sync`.
+PRIVATE_KEYS = ("voice_guide",)
+
+
+def private_key_problems(root):
+    """(profile.yaml path, line number, key) of each private key the repository's committed profile
+    sets. Reads `profile.yaml` alone, never the merged profile: the same key from the machine file
+    or the local profile is where it belongs."""
+    base = Path(root) / ".claude" / "harness" / "profile.yaml"
+    try:
+        entries, _errors = parse_lines(base.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return []
+    return [(base, number, key) for number, key, value in entries
+            if key in PRIVATE_KEYS and setting({key: value}, key)]
+
+
+def private_key_line(path, number, key):
+    return (f"{path}:{number}: {key}: private, never in a repository's profile.yaml: set it in the machine"
+            f" file ({machine_file()}) or in profile.local.yaml")
+
+
+def profile_root(start):
+    """The nearest folder at or above `start` that holds `.claude/harness/profile.yaml`, or None."""
+    path = Path(start).resolve()
+    for folder in (path, *path.parents):
+        if (folder / ".claude" / "harness" / "profile.yaml").is_file():
+            return folder
+    return None
+
+
 def setting(values, key):
     """A scalar value, or "" when the key is missing, empty or `none`."""
     value = values.get(key)

@@ -16,10 +16,11 @@ chain does not wait for it.
 ## Recipe
 
 1. First, read the whole thread and three messages the developer wrote to that person, through the chat connector (the newest ones in a direct conversation, or in a shared channel when there is none), to take their language, length and tone.
-2. Write the reply in that voice: what was decided or delivered, what the person has to do (if
+2. When `profile.voice_guide` is set (a path, set in the machine settings file or the local profile file), read that file whole before writing the draft: it is the developer's own guide to their greeting, length, bold, lists and titles, and it wins over what the three messages suggest. With `profile.voice_guide` missing or `none`, the three messages are the only guide.
+3. Write the reply in that voice: what was decided or delivered, what the person has to do (if
    anything), and the link (the artifact, the plan page, the pull request), with no internal
    detail the person did not ask for.
-3. Save it as a draft in the thread with the connector's draft tool, or, when the connector has no
+4. Save it as a draft in the thread with the connector's draft tool, or, when the connector has no
    draft tool, as `slack-draft.md` in the run's work folder.
 
 ## Output

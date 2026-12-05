@@ -262,6 +262,17 @@ def load_profile(repo):
     return profile
 
 
+def refuse_private_keys(repo):
+    """A private key (`voice_guide`) in the repository's committed profile.yaml stops the sync before
+    anything is written or staged: the sync stages that file. Only profile.yaml is read here, never
+    the merged profile, so the same key from the machine file or profile.local.yaml passes."""
+    common = kickoff_common()
+    found = common.private_key_problems(repo)
+    if found:
+        lines = "\n  ".join(common.private_key_line(*item) for item in found)
+        raise HarnessError(f"nothing was changed:\n  {lines}", 2)
+
+
 def parse_schema_scalar(text):
     text = text.strip()
     if text.startswith("[") and text.endswith("]"):
@@ -872,6 +883,7 @@ def sync_repo(repo, tag, from_=None, pr=False):
     if top.returncode != 0 or Path(top.stdout.decode().strip()).resolve() != repo:
         raise HarnessError(f"{repo} is not the root of a git repository")
     profile = load_profile(repo)
+    refuse_private_keys(repo)
     with contextlib.ExitStack() as stack:
         if from_:
             core = Path(from_).resolve()
@@ -2153,37 +2165,247 @@ def worktree_blocks(main):
     return blocks
 
 
-def qa_containers():
-    """(container id, [folders it was started from or mounts]) of every container on the machine that
-    has a compose working dir or a bind mount; [] without docker."""
+# The same line with what `--docker` shows of a leftover: its image, its name and its size (asking
+# for the size makes `docker ps` slower, so only `--docker` asks).
+LEFTOVER_CONTAINER_FORMAT = QA_CONTAINER_FORMAT + "\t{{.Image}}\t{{.Names}}\t{{.Size}}"
+VOLUME_FORMAT = '{{.Name}}\t{{.Label "com.docker.compose.project"}}'
+
+
+def docker_read(args, what, timeout=30):
+    """The output lines of a docker call that only reads. None when docker is not installed (said by
+    the caller that needs it) and, after one warning line, when the call fails or times out."""
     docker = shutil.which("docker")
     if not docker:
-        return []
+        return None
     try:
-        proc = subprocess.run([docker, "ps", "-a", "--no-trunc", "--format", QA_CONTAINER_FORMAT],
-                              capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([docker, *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        warn(f"docker ps failed ({exc}); QA containers are not listed")
-        return []
+        warn(f"docker {args[0]} failed ({exc}); {what} are not listed")
+        return None
     if proc.returncode != 0:
-        warn(f"docker ps exited {proc.returncode}; QA containers are not listed")
-        return []
+        warn(f"docker {args[0]} exited {proc.returncode}; {what} are not listed")
+        return None
+    return proc.stdout.splitlines()
+
+
+def docker_containers(sizes=False, what="QA containers"):
+    """Every container of the machine as a dict: `id`, `project` (its compose project), `folders`
+    (its compose working dir and the sources of its bind mounts), `volumes` (the named volumes it
+    mounts), and with `sizes` its `image`, `name` and `size`. None when docker could not be read."""
+    lines = docker_read(["ps", "-a", "--no-trunc", "--format",
+                         LEFTOVER_CONTAINER_FORMAT if sizes else QA_CONTAINER_FORMAT], what,
+                        timeout=120 if sizes else 30)
+    if lines is None:
+        return None
     found = []
-    for line in proc.stdout.splitlines():
+    for line in lines:
         fields = line.split("\t")
         if len(fields) < 3 or not fields[0]:
             continue
-        folders = [fields[2]] if fields[2] else []
-        if len(fields) >= 4:  # `Mounts` shows a volume by its name and a bind mount by its source path
-            folders += [m for m in fields[3].split(",") if m.startswith("/")]
-        if folders:
-            found.append((fields[0], folders))
+        fields += [""] * 4
+        # `Mounts` shows a volume by its name and a bind mount by its source path.
+        mounts = [m for m in fields[3].split(",") if m]
+        found.append({
+            "id": fields[0],
+            "project": fields[1],
+            "folders": ([fields[2]] if fields[2] else []) + [m for m in mounts if m.startswith("/")],
+            "volumes": [m for m in mounts if not m.startswith("/")],
+            "image": fields[4],
+            "name": fields[5] or fields[0][:12],
+            "size": fields[6].split(" (", 1)[0] or "?",
+        })
     return found
+
+
+def qa_containers():
+    """(container id, [folders it was started from or mounts]) of every container on the machine that
+    has a compose working dir or a bind mount; [] without docker."""
+    return [(c["id"], c["folders"]) for c in docker_containers() or [] if c["folders"]]
 
 
 def inside(path, folder):
     path, folder = os.path.normpath(path), os.path.normpath(folder)
     return path == folder or path.startswith(folder + os.sep)
+
+
+# -- worktrees --docker: what Docker still holds of worktrees that are gone (D43.9) -------------
+#
+# Git forgets a worktree once it is removed, so a leftover is found from Docker's side: a container
+# whose compose working dir, or the source of one of its bind mounts, is a folder that no longer
+# exists. It belongs to a repository when that folder lies in a worktree git still records for it
+# with its directory gone, or when the path of the gone folder names the repository (a path part
+# equal to the main checkout's folder name or the profile's `repo_name`, or starting with it and a
+# dash: `<name>/<branch>` under a host's worktrees folder, `<name>-<branch>` beside the checkout).
+# A folder inside a worktree that still exists is never a leftover. A volume or an image is a
+# leftover when only leftover containers use it.
+
+
+def missing(path):
+    """True when the path is known not to exist; a path that cannot be read counts as existing."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def gone_root(folder):
+    """The highest folder of `folder`'s path that no longer exists; None when `folder` exists."""
+    path = Path(os.path.normpath(folder))
+    if not path.is_absolute() or not missing(path):
+        return None
+    while path.parent != path and missing(path.parent):
+        path = path.parent
+    return path
+
+
+def leftover_score(folder, main, names, alive, recorded_gone):
+    """How surely a container's folder is a leftover of this repository: 0 when it is not, the
+    length of the repository name its path carries, or more than any name when git still records
+    the worktree."""
+    root = gone_root(folder)
+    if root is None or any(inside(folder, tree) for tree in alive):
+        return 0
+    if any(inside(folder, tree) for tree in recorded_gone):
+        return 1 << 20
+    # Path parts the gone folder shares with the checkout's parent say nothing about the repository.
+    shared = 0
+    for mine, theirs in zip(root.parts, Path(main).parent.parts):
+        if mine != theirs:
+            break
+        shared += 1
+    parts = root.parts[shared:]
+    return max((len(name) for name in names for part in parts
+                if part == name or part.startswith(name + "-")), default=0)
+
+
+def leftover_sources(repo):
+    """(main checkout, names the repository goes by, worktrees that exist, worktrees git records
+    whose directory is gone)."""
+    main, blocks, _default, _base = worktree_repo(repo)
+    common = kickoff_common()
+    names = {n for n in (main.name, common.setting(common.repo_profile(main), "repo_name")) if n}
+    trees = [block.get("worktree", "") for block in blocks if block.get("worktree")]
+    return main, names, [t for t in trees if not missing(t)], [t for t in trees if missing(t)]
+
+
+def docker_sizes():
+    """({volume name: size}, {image reference: size}) from `docker system df -v`; an image is found
+    by `repository:tag`, by its repository alone when the tag is `latest`, and by its id."""
+    lines = docker_read(["system", "df", "-v", "--format", "{{json .}}"], "the sizes of volumes and images",
+                        timeout=120)
+    volumes, images = {}, {}
+    try:
+        data = json.loads("\n".join(lines or []) or "{}")
+    except ValueError:
+        warn("docker system df printed no JSON; the sizes of volumes and images are not listed")
+        return volumes, images
+    if not isinstance(data, dict):
+        return volumes, images
+    for row in data.get("Volumes") or []:
+        if isinstance(row, dict) and row.get("Name"):
+            volumes[str(row["Name"])] = str(row.get("Size") or "?")
+    for row in data.get("Images") or []:
+        if not isinstance(row, dict):
+            continue
+        size = str(row.get("Size") or "?")
+        repository, tag, image_id = (str(row.get(k) or "") for k in ("Repository", "Tag", "ID"))
+        if repository and repository != "<none>":
+            images[f"{repository}:{tag}"] = size
+            if tag == "latest":
+                images[repository] = size
+        if image_id:
+            images[image_id] = size
+            images[image_id.removeprefix("sha256:")] = size
+    return volumes, images
+
+
+def docker_leftovers(repos):
+    """{main checkout: rows} of what Docker holds of worktrees that no longer exist, a row being
+    {"kind": container|volume|image, "ref": what `docker` removes, "label", "size", "why"}. None when
+    docker is not installed or `docker ps` failed (one line says so)."""
+    if not shutil.which("docker"):
+        warn("docker not found on PATH; Docker leftovers are not listed")
+        return None
+    containers = docker_containers(sizes=True, what="Docker leftovers")
+    if containers is None:
+        return None
+    sources = []
+    for repo in repos:
+        source = leftover_sources(repo)
+        if all(source[0] != seen[0] for seen in sources):
+            sources.append(source)
+    # Each container goes to the repository that claims it best, or stays in use.
+    owned = {source[0]: [] for source in sources}
+    in_use = []
+    for container in containers:
+        best, best_score, why = None, 0, ""
+        for main, names, alive, recorded_gone in sources:
+            for folder in container["folders"]:
+                score = leftover_score(folder, main, names, alive, recorded_gone)
+                if score > best_score:
+                    best, best_score, why = main, score, folder
+        if best is None:
+            in_use.append(container)
+        else:
+            owned[best].append((container, why))
+    listed_volumes = docker_read(["volume", "ls", "--format", VOLUME_FORMAT], "the volumes of a compose project")
+    volume_project = dict((line.split("\t") + [""])[:2] for line in listed_volumes or [] if line.strip())
+    volume_size, image_size = docker_sizes() if any(owned.values()) else ({}, {})
+    used_volumes = {v for c in in_use for v in c["volumes"]}
+    used_images = {c["image"] for c in in_use}
+    used_projects = {c["project"] for c in in_use if c["project"]}
+    result, claimed = {}, set()
+    for main, _names, _alive, _gone in sources:
+        rows = []
+        mine = owned[main]
+        for container, why in mine:
+            rows.append({"kind": "container", "ref": container["id"], "label": container["name"],
+                         "size": container["size"], "why": why})
+        projects = {c["project"] for c, _why in mine if c["project"]} - used_projects
+        volumes = {v: c["name"] for c, _why in mine for v in c["volumes"]}
+        for name, project in volume_project.items():
+            if project in projects:
+                volumes.setdefault(name, f"compose project {project}")
+        for name in sorted(volumes):
+            if name in used_volumes or ("volume", name) in claimed:
+                continue
+            if listed_volumes is not None and name not in volume_project:
+                continue  # already gone
+            claimed.add(("volume", name))
+            rows.append({"kind": "volume", "ref": name, "label": name, "size": volume_size.get(name, "?"),
+                         "why": volumes[name]})
+        for image in sorted({c["image"] for c, _why in mine if c["image"]}):
+            if image in used_images or ("image", image) in claimed:
+                continue
+            claimed.add(("image", image))
+            rows.append({"kind": "image", "ref": image, "label": image, "size": image_size.get(image, "?"),
+                         "why": "used only by the containers above"})
+        result[main] = rows
+    return result
+
+
+def remove_leftovers(rows):
+    """Remove the listed rows, containers first; the number of docker calls that failed. A volume or
+    an image is never forced: docker refuses one that something else still uses, and it stays."""
+    docker = shutil.which("docker") or "docker"
+    failed = 0
+    for kind, command in (("container", ["rm", "-f"]), ("volume", ["volume", "rm"]), ("image", ["rmi"])):
+        refs = [row["ref"] for row in rows if row["kind"] == kind]
+        if not refs:
+            continue
+        try:
+            proc = subprocess.run([docker, *command, *refs], capture_output=True, text=True)
+        except OSError as exc:
+            proc = subprocess.CompletedProcess(command, 127, "", str(exc))
+        if proc.returncode != 0:
+            failed += 1
+            warn(f"docker {' '.join(command)} exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+        else:
+            info(f"removed {len(refs)} Docker {kind}(s)")
+    return failed
 
 
 def worktree_repo(repo):
@@ -2273,7 +2495,8 @@ def cmd_worktrees(args):
         worktree_repo(repo)
     containers = qa_containers()
     only = os.path.realpath(args.worktree) if args.worktree else None
-    listed = []
+    leftovers = docker_leftovers(repos) if args.docker else None
+    listed, docker_rows, shown = [], [], set()
     for repo in repos:
         main, base, rows, skipped = worktree_rows(repo, containers)
         if only:
@@ -2290,11 +2513,25 @@ def cmd_worktrees(args):
                 info(f"  {path} stays: {reason}")
         if only and not rows and not any(os.path.realpath(p) == only for p in skipped):
             info(f"  {args.worktree} is not a linked worktree of this repository")
-    if not listed:
+        if leftovers is None or main in shown:
+            continue
+        shown.add(main)
+        rows = leftovers.get(main, [])
+        if not rows:
+            info("  no Docker leftover of a worktree that no longer exists")
+            continue
+        info("  Docker leftovers of worktrees that no longer exist:")
+        for row in rows:
+            docker_rows.append(row)
+            info(f"    {row['kind']} {row['label']}  {row['size']}  ({row['why']})")
+    if not listed and not docker_rows:
         return 1
     if not args.remove:
         return 0
-    sys.stdout.write(f"Remove these {len(listed)} worktree(s) with their run folders and QA containers? [y/N] ")
+    asked = f"these {len(listed)} worktree(s) with their run folders and QA containers"
+    if docker_rows:
+        asked = (asked + " and " if listed else "") + f"these {len(docker_rows)} Docker leftover(s)"
+    sys.stdout.write(f"Remove {asked}? [y/N] ")
     sys.stdout.flush()
     answer = sys.stdin.readline().strip().lower()
     print()
@@ -2309,8 +2546,11 @@ def cmd_worktrees(args):
         except HarnessError as exc:
             failed += 1
             print(f"harness: {exc}", file=sys.stderr)
-    if failed:
-        raise HarnessError(f"{failed} worktree(s) not removed")
+    docker_failed = remove_leftovers(docker_rows) if docker_rows else 0
+    if failed or docker_failed:
+        parts = ([f"{failed} worktree(s) not removed"] if failed else []) + (
+            [f"{docker_failed} docker call(s) failed: some Docker leftovers stay"] if docker_failed else [])
+        raise HarnessError("; ".join(parts))
     return 0
 
 
@@ -2587,6 +2827,9 @@ def build_parser():
     p.add_argument("--worktree", help="only this worktree's row")
     p.add_argument("--remove", action="store_true",
                    help="after a yes on the input, remove the listed worktrees with their run folders and QA containers")
+    p.add_argument("--docker", action="store_true",
+                   help="also list the containers, volumes and images Docker still holds of worktrees that no "
+                        "longer exist, with size; --remove takes them after the same yes")
     p.set_defaults(func=cmd_worktrees)
 
     p = sub.add_parser("doctor", help="name each host key the machine file leaves unset, each consumer checkout "
