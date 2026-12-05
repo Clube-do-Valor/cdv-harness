@@ -30,7 +30,9 @@ production steps. What was done is kept in `after-pr.json` of the run's work fol
 neither waits for the pipeline nor merges nor tags again, and the status page shows the run as
 `waiting: card` while a moment is owed. `--card-skip <reason>` goes on without the moment that is
 owed, for the one case the card cannot hold it yet (its status waits for a pull request of another
-repository, or Notion cannot be reached); the reason is printed and kept.
+repository, or Notion cannot be reached); the reason is printed and kept, the status page shows the
+run as `waiting: card skipped (<moment>)`, and every later call checks the card again and prints
+`card: skipped - ...` before its `next:` line, until the check passes for that moment.
 
 The last line printed is always `next: ...`: where the run goes from here.
 Exit 0 done (the `next:` line says what follows), 1 the pipeline is red, the merge or the tag was
@@ -64,6 +66,7 @@ sys.path.insert(0, str(SKILLS / "cdv-kickoff" / "scripts"))
 from run_common import (  # noqa: E402
     AFTER_PR_FILE,
     AFTER_PR_STOP,
+    CARD_MOMENTS,
     BAD_INPUT,
     OK,
     ScriptError,
@@ -277,11 +280,16 @@ class MergePath:
     def card_holds(self):
         """False while the card owes the moment of the last event: the check's lines, then the `next:` line."""
         moment = self.state.get("owed")
-        if not moment or not self.card:
+        if not self.card:
             return True
+        if not moment:
+            self.remind_skipped()
+            return True
+        self.remind_skipped(but=moment)  # an earlier moment the run went on without
         reason = " ".join((self.args.card_skip or "").split())
         if reason:
             self.state.setdefault("skipped", {})[moment] = reason
+            self.state.setdefault("skipped_at", {})[moment] = self.state.get("owed_at") or ""
             done = f"card: the {moment} moment of {self.card} is left unwritten: {reason}"
         else:
             code, lines = card_check(self.root, self.card, moment, self.state.get("owed_at"))
@@ -296,6 +304,23 @@ class MergePath:
         self.save(done)
         say(done)
         return True
+
+    def remind_skipped(self, but=None):
+        """A moment the run went on without (`--card-skip`) is said again on every later call, before
+        its `next:` line, until the card's check passes for it; the status page shows it until then."""
+        skipped = self.state.get("skipped") if isinstance(self.state.get("skipped"), dict) else {}
+        written = self.state.setdefault("written", [])
+        for moment in CARD_MOMENTS:
+            if moment == but or moment not in skipped or moment in written:
+                continue
+            code, _lines = card_check(self.root, self.card, moment, (self.state.get("skipped_at") or {}).get(moment))
+            if code == OK:
+                written.append(moment)
+                line = f"card: {self.card} now holds the {moment} moment that was skipped"
+                self.save(line)
+            else:
+                line = f"card: skipped - the {moment} moment of {self.card} is still unwritten: {skipped[moment]}"
+            say(line)
 
 
 def card_check(root, card, moment, after=None):

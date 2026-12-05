@@ -355,7 +355,7 @@ def state_dir():
 # folder: `merged` (the merge commit), `tag`, `card` (the run's card, `none` when it has none),
 # `owed` (the card moment the last event owes: `merged` or `deployed`), `written` (the moments the
 # card was seen to hold) and `skipped` (a moment left unwritten, with the reason given). The status
-# page reads `owed` from it.
+# page reads `owed` and `skipped` from it.
 
 AFTER_PR_FILE = "after-pr.json"
 CARD_MOMENTS = ("merged", "deployed")
@@ -376,6 +376,15 @@ def card_owed(folder):
     """The card moment the run's last merge or deploy still owes (`merged`, `deployed`), or ""."""
     owed = after_pr_state(folder).get("owed")
     return owed if owed in CARD_MOMENTS else ""
+
+
+def card_skipped(folder):
+    """The card moments the run went on without (`--card-skip`) and has not seen written since."""
+    state = after_pr_state(folder)
+    skipped, written = state.get("skipped"), state.get("written")
+    skipped = skipped if isinstance(skipped, dict) else {}
+    written = written if isinstance(written, list) else []
+    return [moment for moment in CARD_MOMENTS if moment in skipped and moment not in written]
 
 
 # -- the away flag (door 4) ------------------------------------------------------------------

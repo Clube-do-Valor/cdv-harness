@@ -24,7 +24,8 @@ status page (door 3): `runs.json` and `runs.html` in `$XDG_STATE_HOME/cdv-harnes
 `~/.local/state/cdv-harness/`), one row per run of every repository, with its stage, child, since,
 what it waits on the developer for (`--waiting`, empty when nothing) and its last line (`--line`,
 default the command's own line). A run whose merge or deploy ended without its card moment
-(`after_pr.py run` exited `4`) shows `waiting: card` until the card holds it. A run whose chain is
+(`after_pr.py run` exited `4`) shows `waiting: card` until the card holds it, and one that went on
+without it (`--card-skip`) shows `waiting: card skipped (<moment>)` until it does. A run whose chain is
 complete keeps its row with `stage: done`.
 Writers take a lock and replace the files whole, so two runs writing at once both keep their row.
 Exit 0 ok, 2 an unknown stage or no valid run profile, 3 refused.
@@ -49,6 +50,7 @@ from run_common import (  # noqa: E402
     REFUSED,
     ScriptError,
     card_owed,
+    card_skipped,
     find_run_profile,
     load_run_profile,
     repo_profile,
@@ -205,6 +207,10 @@ class Run:
         except OSError as error:  # the page is a view of status.json: never a reason to stop the run
             print(f"run_status: status page not written ({error})", file=sys.stderr)
 
+    def skipped(self):
+        moments = card_skipped(self.path.parent)
+        return f"card skipped ({', '.join(moments)})" if moments else ""
+
     def page_row(self, message):
         running = [s for s in self.chain if self.state(s) == "running"]
         if running:
@@ -222,7 +228,8 @@ class Run:
             "child": "+".join(self.stages[s].get("child") or "-" for s in running) if running else "",
             "since": since,
             # a merge or a deploy whose card moment is not written yet shows as `waiting: card`
-            "waiting": self.waiting or ("card" if card_owed(self.path.parent) else ""),
+            # and one the run went on without (`--card-skip`) as `card skipped (<moment>)` until it is
+            "waiting": self.waiting or ("card" if card_owed(self.path.parent) else "") or self.skipped(),
             "last_line": self.line or message,
             "updated": now(),
         }

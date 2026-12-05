@@ -744,9 +744,29 @@ class AfterPrCardTest(AfterPrCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn(f"card: the merged moment of {CARD} is left unwritten: the status waits for web #7", proc.stdout)
         self.assertEqual(self.count("card_contract"), 0)
-        self.assertEqual(self.waiting(), "")
+        self.assertEqual(self.waiting(), "card skipped (merged)")  # the skip stays on the status page
         kept = json.loads((repo / ".specs" / "features" / "invoice-export" / "after-pr.json").read_text())
         self.assertEqual(kept["skipped"], {"merged": "the status waits for web #7"})
+
+        # Every later call checks the card again and says the skip before its `next:` line.
+        for _ in range(2):
+            proc = self.run_it(repo, after="merge-when-green")
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            lines = proc.stdout.strip().splitlines()
+            self.assertEqual(lines[-2], f"card: skipped - the merged moment of {CARD} is still unwritten: "
+                                        "the status waits for web #7")
+            self.assertRegex(lines[-1], r"^next: stop - merged #5")
+            self.assertEqual(self.waiting(), "card skipped (merged)")
+        self.assertEqual(self.count(f"card_contract check {CARD} --moment merged --after 20"), 2)
+        # Once the check passes for that moment the skip is over: said once, then no more.
+        self.card.write_text('["merged"]')
+        proc = self.run_it(repo, after="merge-when-green")
+        self.assertIn(f"card: {CARD} now holds the merged moment that was skipped", proc.stdout)
+        self.assertEqual(self.waiting(), "")
+        proc = self.run_it(repo, after="merge-when-green")
+        self.assertNotIn("skipped", proc.stdout)
+        self.assertEqual(self.count("card_contract"), 3)
+        self.assertEqual(self.waiting(), "")
 
         # What is kept is of pull request #5: a file left by another pull request is not this one's merge.
         (repo / ".specs" / "features" / "invoice-export" / "after-pr.json").write_text(json.dumps(dict(kept, pr=4)))
@@ -762,7 +782,30 @@ class AfterPrCardTest(AfterPrCase):
         self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
         self.assertRegex(self.last(proc), r"^next: card - ")
 
+    def test_a_skipped_moment_is_said_again_at_the_next_moment_the_card_owes(self):
+        repo = self.app("bb", ticket_system="notion", rollout_tag_pattern="vX.Y.Z", rollout_tag_bump="conventional")
+        self.assertEqual(self.run_it(repo, "--card", CARD).returncode, 4)
+        # The merged moment is skipped: the tag is pushed and the deployed moment is owed.
+        proc = self.run_it(repo, "--card-skip", "Notion cannot be reached")
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertEqual(self.waiting(), "card")
+        # The deployed moment not written: exit 4, and the skipped one is said before the `next:` line.
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
+        self.assertIn(f"card: skipped - the merged moment of {CARD} is still unwritten: Notion cannot be reached", proc.stdout)
+        self.assertRegex(self.last(proc), r"^next: card - .*\(deployed\)")
+        # The deployed moment written, the merged one never seen: the run goes on, and the page keeps the skip.
+        self.card.write_text('["deployed"]')
+        proc = self.run_it(repo)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        lines = proc.stdout.strip().splitlines()
+        self.assertIn(f"card: skipped - the merged moment of {CARD} is still unwritten: Notion cannot be reached", lines)
+        self.assertRegex(lines[-1], r"^next: the production steps")
+        self.assertEqual(self.waiting(), "card skipped (merged)")
+
     def test_the_skills_send_the_run_from_exit_4_to_the_card_moment(self):
+        assert_sentence(self, ROLLOUT_SKILL, r"`waiting: card skipped \(<moment>\)`", r"`card: skipped`",
+                        r"until", r"check passes")
         assert_sentence(self, ROLLOUT_SKILL, r"exit `4`", r"merged or deployed moment of `cdv-notion-ticket`",
                         r"`after_pr\.py run` again", r"`card_contract\.py check <card> --moment <moment> --after <time>` exits `0`")
         assert_sentence(self, ROLLOUT_SKILL, r"`<time>`", r"edited after it", r"even when the status is already right")
