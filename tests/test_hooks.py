@@ -617,6 +617,38 @@ class CheckoutFreshTest(HarnessTestCase):
         left = subprocess.run(["pgrep", "-f", str(transport)], capture_output=True, text=True)
         self.assertEqual(left.stdout.strip(), "")
 
+    def test_the_repository_s_own_ssh_choice_is_the_one_the_fetch_uses(self):
+        # `GIT_SSH_COMMAND` wins over `core.sshCommand` and `GIT_SSH` in git: the hook sets its own
+        # only when none of the three is set. Each transport leaves a marker and fails.
+        self.publish("v0.6.0")
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.git(self.repo, "remote", "set-url", "origin", "ssh://git.example.invalid/acme/app.git")
+
+        def transport(name):
+            marker = self.tmp / f"{name}-used"
+            script = self.bin_dir / name
+            script.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+            script.chmod(0o755)
+            return script, marker
+
+        env = {k: v for k, v in self.env.items() if k not in ("GIT_SSH", "GIT_SSH_COMMAND")}
+        configured, marker = transport("configured-ssh")
+        self.git(self.repo, "config", "core.sshCommand", str(configured))
+        self.one_line(self.start(env=env))
+        self.assertTrue(marker.exists(), "the fetch did not use the repository's core.sshCommand")
+        self.git(self.repo, "config", "--unset", "core.sshCommand")
+
+        program, marker = transport("ssh-program")
+        self.assertQuiet(self.start(env=dict(env, GIT_SSH=str(program))))  # already current: only the fetch ran
+        self.assertTrue(marker.exists(), "the fetch did not use GIT_SSH")
+
+        # With none of them the hook's own command runs: batch mode, and the 5 s connect limit.
+        log = self.tmp / "ssh-args"
+        (self.bin_dir / "ssh").write_text(f"#!/bin/sh\necho \"$@\" > '{log}'\nexit 1\n")
+        (self.bin_dir / "ssh").chmod(0o755)
+        self.assertQuiet(self.start(env=dict(env, PATH=f"{self.bin_dir}:{env['PATH']}")))
+        self.assertIn("-o BatchMode=yes -o ConnectTimeout=5", log.read_text())
+
     def test_a_refused_fast_forward_prints_git_s_reason_and_changes_nothing(self):
         # Diverged: a commit here that the remote does not have.
         (self.repo / "local.txt").write_text("local\n")

@@ -42,12 +42,37 @@ MERGE_SECONDS = 20
 REASON_LIMIT = 300
 
 
+OWN_SSH = {}
+
+
+def own_ssh(root):
+    """True when the SSH command is already chosen, by the environment (`GIT_SSH_COMMAND`, `GIT_SSH`)
+    or by git's configuration as that repository reads it (`core.sshCommand`). `GIT_SSH_COMMAND` wins
+    over both of the others in git, so the hook sets its own only when none of them is set."""
+    key = str(root)
+    if key not in OWN_SSH:
+        chosen = bool(os.environ.get("GIT_SSH_COMMAND") or os.environ.get("GIT_SSH"))
+        if not chosen:
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", key, "config", "--get", "core.sshCommand"], capture_output=True, text=True,
+                    errors="replace", stdin=subprocess.DEVNULL, timeout=GIT_SECONDS,
+                    env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                )
+                chosen = proc.returncode == 0 and bool(proc.stdout.strip())
+            except (OSError, subprocess.SubprocessError):
+                chosen = False
+        OWN_SSH[key] = chosen
+    return OWN_SSH[key]
+
+
 def git(root, *args, timeout=GIT_SECONDS):
     """(exit code, stdout, stderr) of a git command in `root`; exit code None when it ran out of
     time or could not start. The command runs in its own process group, so a transport it started
     ends with it."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    env.setdefault("GIT_SSH_COMMAND", f"ssh -o BatchMode=yes -o ConnectTimeout={FETCH_SECONDS}")
+    if not own_ssh(root):
+        env["GIT_SSH_COMMAND"] = f"ssh -o BatchMode=yes -o ConnectTimeout={FETCH_SECONDS}"
     try:
         proc = subprocess.Popen(
             ["git", "-C", str(root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
