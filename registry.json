@@ -179,11 +179,11 @@
     },
     {
       "name": "tlc-spec-lean",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "owner": "tech-leads-club (third party)",
-      "description": "Spec-driven feature work that freezes what must be true and frees how it is built: one human-reviewed plan with EARS criteria, path, entities, interface and one-way doors; then the build, one vertical slice at a time, each committed; then one review by a fresh sub-agent and one fix pass. Use when the user says \"tlc-spec-lean\", \"plan feature\", \"specify feature\", \"build this plan\", or \"review this work\". Do NOT use for standalone design documents unattached to a feature, architecture decomposition analysis, or work that already has a task list or checklist to execute.",
+      "description": "Spec-driven feature work that freezes what must be true and frees how it is built: one human-reviewed plan with EARS criteria, path, entities, interface, one-way doors, what must never happen and the third-party behavior it relies on, broken by a fresh sub-agent before approval; then the build, one vertical slice at a time, each committed; then one review by a fresh sub-agent and one fix pass. Use when the user says \"tlc-spec-lean\", \"plan feature\", \"specify feature\", \"build this plan\", or \"review this work\". Do NOT use for standalone design documents unattached to a feature, architecture decomposition analysis, or work that already has a task list or checklist to execute.",
       "path": "skills/tlc-spec-lean",
-      "contentHash": "567f4bccc1831bb5d79f971cc754d748210fda247f31011da16526410abd17c1"
+      "contentHash": "f5f4977e05dc51d097a3e5e8c15fb97a44a211f7910a074e6afdd7bfbbcab6f4"
     }
   ]
 }
