@@ -457,7 +457,10 @@ class ReleaseTest(unittest.TestCase):
         sections = changelog_sections()
         headings = [h for h, _ in sections]
         self.assertIn(PREVIOUS_TAG, headings)
-        return "".join(body for _, body in sections[: headings.index(PREVIOUS_TAG)])
+        above = sections[: headings.index(PREVIOUS_TAG)]
+        if "v0.6.0" in headings:  # cut: what lands under `## Unreleased` after it is the next release's
+            above = [(h, body) for h, body in above if h == "v0.6.0"]
+        return "".join(body for _, body in above)
 
     def test_changelog_names_the_breaking_change_and_every_new_key(self):
         headings = [h for h, _ in changelog_sections()]

@@ -34,6 +34,8 @@ The code is the source of truth. What it cannot hold — external contracts, agr
 - Tests are not deferrable to a follow-up PR, even when the change feels "schema + wiring only" — migrations that wire up new payload fields require a feature test exercising the new endpoint shape.
 - Defensive checks in services (e.g., "only stamp X when payload has Y") require coverage of both branches.
 - A PR description that says the tests come in a follow-up PR is a blocker; stop and add the tests before requesting review.
+- The counterpart: a rule is tested once, at the layer that owns it, not again per screen or endpoint; a new test must fail when the code it covers is broken. Full list: `.claude/rules/core/cdv-tests.md`, "What not to test".
+- An agent never deletes or weakens a test without the developer's approval: it proposes the cut and names the test that still covers the behaviour.
 
 **Commits:** use [Conventional Commits](https://www.conventionalcommits.org/) in English, with a scope (`feat(scope): ...`, `fix(scope): ...`, `refactor:`, `docs:`, `chore:`, `ci:`, `test:`). Describe intent, not the file changed. Never add a `Co-Authored-By` trailer. Push only feature branches (the profile's `branch_prefixes`), never with `--force`.
 

@@ -13,6 +13,20 @@ The tests-in-the-same-PR rule is in the house block of the instructions file. Wh
 - A test asserts observable behaviour, never the implementation. A mocked dependency returns the exact shape the real one returns, including the keys the code under test must strip; a mock of the wrong type passes green while production fails.
 - Never fix a slow or flaky test by raising its timeout. Split it, or share the expensive setup when the cases do not need a fresh one.
 
+## What not to test
+
+The tests-in-the-same-PR rule says what must be tested. This section says what must not, because a suite that keeps growing without proving more gets slower, and a slow suite gets skipped. Before adding a test, check it against this list.
+
+- **A rule is tested once, at the layer that owns it.** Unit-test the rule itself, and add one wiring test per entry point (a route, a command, a job, a screen) that proves the entry point calls it. Do not re-prove the rule through every screen or endpoint that reaches it: ten copies of one rule are ten places to edit when it changes, and they prove nothing the first did not.
+- **No assertion on CSS classes, static copy or the framework's own behaviour.** A class name or a fixed label breaks on every restyle or rewording and catches no bug; the framework's routing, validation engine or ORM already has its own tests.
+- **No test whose only assertion is that a mock was called.** It checks how the code is written, not what it does. Assert the observable result (the output, the stored data, the dispatched message); verify a call on a collaborator only when the call itself is the contract, such as a payload sent to an external system.
+- **Every new test fails when the code it covers is broken.** Before committing it, break that code on purpose (flip the condition, remove the line) and watch the test go red, then restore it. A test you cannot make red proves nothing and is removed.
+- **A migration's up/down test leaves once the migration ships in a release.** From then on the migration is history; the behaviour that depends on its schema is covered by the feature tests.
+- **A characterization or snapshot test written to protect a refactor leaves once the refactor ships.** Before removing it, name the behaviour test that covers each behaviour it pinned; one with no such test is not removed until that test exists.
+- **An agent does not delete or weaken a test without the developer's approval.** It proposes the cut in the PR description or the chat, naming the test that still covers the behaviour, and waits. A test that fails is fixed through the code or through a stated change of contract, never by loosening the assertion until it passes.
+
+The repository's own rule adds its examples of each point, taken from its codebase.
+
 ## Regression tests — when to include, when to skip
 
 Practical decision guide for whether a code change requires a regression test. This is not a rule that says "always write a regression test." It is a heuristic for deciding case by case, so that the suite stays useful instead of noisy.
